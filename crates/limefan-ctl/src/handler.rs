@@ -11,6 +11,7 @@
 //! 起一个线程，CLI 的临时引擎模式则由 CLI 自己驱动）。这样同一套处理器既能在
 //! 服务里跑，也能在测试里被手动 tick。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -31,6 +32,13 @@ pub struct EngineHandler {
     started: Instant,
     version: String,
     shutdown: bool,
+    /// 宿主附加的提示（例如"sidecar 已重启 3 次"）。会拼到 `status.warnings` 后面。
+    notes: Arc<Mutex<Vec<String>>>,
+    /// 共享的收摊标志：宿主用它知道"某个客户端要求退出"。
+    ///
+    /// 处理器被移进服务端线程里，宿主拿不到它的 `is_shutting_down()`，
+    /// 所以用一个两边都能看见的原子量。
+    shutdown_flag: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for EngineHandler {
@@ -45,13 +53,38 @@ impl std::fmt::Debug for EngineHandler {
 impl EngineHandler {
     #[must_use]
     pub fn new(engine: Arc<Mutex<Engine>>, store: ProfileStore) -> Self {
+        Self::shared(engine, store, Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)))
+    }
+
+    /// 带共享通道构造：宿主可以往里写提示、并观察到"要收摊了"。
+    #[must_use]
+    pub fn shared(
+        engine: Arc<Mutex<Engine>>,
+        store: ProfileStore,
+        notes: Arc<Mutex<Vec<String>>>,
+        shutdown_flag: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             engine,
             store,
             started: Instant::now(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             shutdown: false,
+            notes,
+            shutdown_flag,
         }
+    }
+
+    /// 宿主写提示的通道（写进去会出现在 `status.warnings` 里）。
+    #[must_use]
+    pub fn notes(&self) -> &Arc<Mutex<Vec<String>>> {
+        &self.notes
+    }
+
+    /// 共享的收摊标志。
+    #[must_use]
+    pub fn shutdown_flag(&self) -> &Arc<AtomicBool> {
+        &self.shutdown_flag
     }
 
     /// 共享的引擎句柄（宿主用它来驱动 tick）。
@@ -88,7 +121,14 @@ impl EngineHandler {
             ticks: snapshot.seq,
             uptime_seconds: self.started.elapsed().as_secs(),
             backend: engine.backend_name().to_string(),
-            warnings: engine.hardware_warnings().to_vec(),
+            warnings: {
+                let mut warnings = engine.hardware_warnings().to_vec();
+                // 宿主的提示（监督者状态之类）排在后面：后端的警告更重要。
+                if let Ok(notes) = self.notes.lock() {
+                    warnings.extend(notes.iter().cloned());
+                }
+                warnings
+            },
             control_count,
             enabled_controls: enabled,
             calibration: engine.calibration_status(),
@@ -229,6 +269,22 @@ impl CtlHandler for EngineHandler {
             CtlRequest::Snapshot => self.snapshot(),
             CtlRequest::TakeCalibrationResult => self.take_calibration_result(),
             CtlRequest::Profiles => self.profiles(),
+            CtlRequest::Config => match limefan_config::to_toml_string(&self.lock().config()) {
+                Ok(toml) => CtlResponse::succeed().with(|response| response.config = Some(toml)),
+                Err(error) => CtlResponse::failure(CtlErrorKind::Internal, error.to_string()),
+            },
+            CtlRequest::ApplyConfig { toml } => match limefan_config::parse(&toml) {
+                Ok(config) => {
+                    let mut engine = self.lock();
+                    match engine.apply_config(config) {
+                        Ok(issues) => CtlResponse::succeed().with(|response| response.warnings = issues),
+                        Err(error) => CtlResponse::failure(CtlErrorKind::Engine, error.to_string()),
+                    }
+                }
+                Err(error) => {
+                    CtlResponse::failure(CtlErrorKind::InvalidRequest, format!("配置解析失败：{error}"))
+                }
+            },
             CtlRequest::LoadProfile { name } => self.load_profile(&name),
             CtlRequest::SaveProfile { name, toml } => self.save_profile(&name, &toml),
             CtlRequest::AssignCurve { control, curve } => self.assign_curve(&control, curve),
@@ -271,8 +327,18 @@ impl CtlHandler for EngineHandler {
                 self.lock().restore_all();
                 CtlResponse::succeed()
             }
+            CtlRequest::RestoreControl { control } => {
+                let mut engine = self.lock();
+                if engine.restore_control(&control) {
+                    CtlResponse::succeed()
+                } else {
+                    CtlResponse::failure(CtlErrorKind::UnknownControl, format!("没有这个控制点：{control}"))
+                }
+            }
             CtlRequest::Shutdown => {
                 self.shutdown = true;
+                // 宿主也看得见（它可能在等这个）。
+                self.shutdown_flag.store(true, Ordering::Relaxed);
                 CtlResponse::succeed()
             }
         };

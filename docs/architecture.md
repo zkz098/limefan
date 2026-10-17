@@ -66,6 +66,29 @@ limefan-ui.exe        （Slint，非提权）
 * 服务只暴露**语义化操作**（`SetManual`、`AssignCurve`、`LoadConfig`…），
   不暴露任何原始端口/寄存器访问接口——即使有人拿到了管道句柄，也写不了任意寄存器。
 
+## 进程与线程模型（M2a 已落地的部分）
+
+```
+limefan-service.exe --daemon      （计划任务：登录时启动，最高权限，无窗口）
+   ├─ control 线程   1 Hz：refresh → customs → curves → 校准 → controls → 快照
+   │                     每 tick 一次 catch_unwind（panic 后交还固件、继续跑）
+   │                     每 tick 一次 supervisor.poll（sidecar 还活着吗）
+   ├─ ipc 线程       \\.\pipe\limefan-ctl（每条连接一个线程，见 M1.5 的教训）
+   ├─ supervisor     监督 lhm-sidecar.exe（退避重启、60 秒内最多 5 次、稳定运行清零）
+   └─ 日志           <配置目录>/service.log（滚动，保留 3 份）
+```
+
+* **单一引擎不变式**：`Global\LimeFan.Engine`（Unix 上是 flock 一个锁文件）。
+  服务持有它；CLI 起临时引擎前也要抢它。两个引擎会互相把对方的写入判成"外部篡改"，
+  表现是风扇在两个值之间来回跳 —— 各自都"正确"，这是最难查的一类故障。
+* **CLI 是客户端**：`status` / `sim --apply` / `calibrate` / `hardware set|restore`
+  先尝试连 `limefan-ctl`，连上就走引擎；连不上才自己起一个临时的。`--direct` 强制直连。
+* **退出即交还固件**：`Shutdown` 请求、Ctrl+C、跑满 `--run-for`、控制环 panic ——
+  四条路都会 `restore_all()`。唯一挡不住的是 `TerminateProcess`（硬杀），
+  那需要看门狗（a6）。
+* **release 不用 `panic = "abort"`**：它会让 `catch_unwind` 失效、`Drop` 不运行，
+  而 `Engine::drop` 正是"交还固件"的最后一道保险。
+
 ## 进程与线程模型（M1.5 已落地的部分）
 
 ```

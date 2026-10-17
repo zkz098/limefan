@@ -127,6 +127,20 @@ impl SidecarProcess {
         &self.pipe
     }
 
+    /// sidecar 还在跑吗？
+    ///
+    /// 非阻塞（`try_wait`）：这是给监督者每 tick 调用的，不能阻塞在 `wait` 上。
+    /// 注意它顺带回收了僵尸进程 —— 这正是我们要的。
+    pub fn is_alive(&mut self) -> bool {
+        match self.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(_)) => false,
+            // 查询失败（权限之类）时保守地当作"还活着"，避免监督者把能用的子进程
+            // 判死然后杀掉重起。
+            Err(_) => true,
+        }
+    }
+
     /// 主动结束 sidecar 并回收。
     pub fn shutdown(&mut self) {
         let _ = self.child.kill();

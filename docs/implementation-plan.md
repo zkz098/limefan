@@ -647,6 +647,10 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 | 12 | LHM 的 `PawnIo.Execute` 在模块没加载时**静默返回全 0**；`PawnIo.IsInstalled` 只读注册表、不代表设备能打开；SuperIO 检测被 `WaitIsaBus(100)` 包着、拿不到互斥体就整段跳过 Detect | 主板传感器凭空消失、CPU 温度读成 0，全程没有任何错误 | sidecar 握手时自报「已提权 / 未提权」「设备可用 / 不可用」+ Win32 错误码，并把"主板组一个传感器都没有"翻译成三条可操作的原因 |
 | 13 | 传输层把 `errorKind` 字符串按**侧车协议**的词汇表解析，于是控制面的分类（`unknownCurve`/`unknownProfile`/`calibration`）全被解析成 `other` | 客户端只能靠解析文案判断错误类型 —— 而文案是会改的 | 两个协议**共用一套错误词汇**（`limefan_ipc::protocol::ErrorKind`）；控制面不再有自己的 `CtlErrorKind` |
 | 14 | 引擎里「校准中的控制点指令」取自 step **之前**的进度，而快照里发布的 `calibration` 取自 step **之后** —— 同一个快照里两个字段差一拍 | CLI 按指令百分比去匹配控制点会间歇性匹配不上（日志里表现为"读不到 rpm"） | 校准步骤挪到控制循环**之前**，两个字段出自同一次 step；CLI 改成按控制点 id 取转速而不是按百分比猜 |
+| 15 | 监督者只把**成功**的重启记进"60 秒内最多 5 次"的窗口，失败的重启不计 | 一个永远起不来的 sidecar 会无限重试、把日志刷爆 —— 而这正是这条策略最该拦住的场景 | `a_child_that_never_starts_gives_up` |
+| 16 | 引擎的 `degraded` 只置位、从不清除 | sidecar 被重启、后端重新可用之后，引擎**永久**停在"已交还固件"状态：表现为"风扇再也不受控了，重启服务才好" | `the_supervisor_state_is_visible_in_status_warnings`（恢复后提示消失）+ `Engine::clear_degraded` |
+| 17 | release profile 用 `panic = "abort"` | `catch_unwind` 失效（"panic 后交还控制权再继续跑"变成不可能），而且 `Drop` 不运行 —— `Engine::drop` 是"交还固件"的最后一道保险，风扇会锁在我们最后写入的转速上 | 工作区 `Cargo.toml` 里的注释 + `a_panic_does_not_take_the_control_loop_with_it` |
+| 18 | 守护进程先起 sidecar 并连上（引擎构造需要清单），再把子进程交给监督者 | 监督者以为"还没有子进程"而再起一个：两个 sidecar 抢同一个管道名，其中一个必然失败 | `Supervisor::with_initial_child` |
 
 ## 10. 风险登记册
 

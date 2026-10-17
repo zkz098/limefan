@@ -33,6 +33,12 @@ pub enum CtlRequest {
     Snapshot,
     /// 取走已结束的校准结果（取过就没了）。
     TakeCalibrationResult,
+    /// 取当前生效的配置（TOML 文本）。
+    ///
+    /// `sim --apply` 靠它先存下引擎原来的配置，跑完再放回去。
+    Config,
+    /// 临时应用一份配置（TOML 文本），**不落盘**。
+    ApplyConfig { toml: String },
     /// 列出配置档。
     Profiles,
     /// 载入一个配置档。
@@ -51,6 +57,8 @@ pub enum CtlRequest {
     StartCalibration { control: String, fast: bool },
     /// 取消正在进行的校准。
     CancelCalibration,
+    /// 把一个控制点交还固件。
+    RestoreControl { control: String },
     /// 交还全部控制权（临时让位给别的软件）。
     RestoreAll,
     /// 让引擎宿主退出。
@@ -65,6 +73,8 @@ impl CtlRequest {
             Self::Status => "status",
             Self::Snapshot => "snapshot",
             Self::TakeCalibrationResult => "takeCalibrationResult",
+            Self::Config => "config",
+            Self::ApplyConfig { .. } => "applyConfig",
             Self::Profiles => "profiles",
             Self::LoadProfile { .. } => "loadProfile",
             Self::SaveProfile { .. } => "saveProfile",
@@ -74,6 +84,7 @@ impl CtlRequest {
             Self::SetForceApply { .. } => "setForceApply",
             Self::StartCalibration { .. } => "startCalibration",
             Self::CancelCalibration => "cancelCalibration",
+            Self::RestoreControl { .. } => "restoreControl",
             Self::RestoreAll => "restoreAll",
             Self::Shutdown => "shutdown",
         }
@@ -145,6 +156,9 @@ pub struct CtlResponse {
     pub profiles: Option<Vec<ProfileDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_profile: Option<String>,
+    /// TOML 文本（`Config` 请求的响应）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }

@@ -92,6 +92,44 @@ pub fn inventory_of(hardware: &dyn Hardware) -> limefan_config::HardwareInventor
 }
 
 /// 硬件后端。
+/// `Box<dyn Hardware>` 自己也是 `Hardware`。
+///
+/// 组合后端时必需：`DryRunHardware<Box<dyn Hardware>>`、`CompositeHardware` 里
+/// 放一个装箱的后端，都要求这一条。没有它就只能一路用泛型参数，
+/// 而"后端"这个概念本来就该是可替换的。
+impl<H: Hardware + ?Sized> Hardware for Box<H> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+    fn open(&mut self) -> Result<(), HwError> {
+        (**self).open()
+    }
+    fn close(&mut self) {
+        (**self).close();
+    }
+    fn sensors(&self) -> Vec<SensorInfo> {
+        (**self).sensors()
+    }
+    fn controls(&self) -> Vec<ControlInfo> {
+        (**self).controls()
+    }
+    fn refresh(&mut self) -> Result<HwSnapshot, HwError> {
+        (**self).refresh()
+    }
+    fn set_percent(&mut self, id: &SensorId, percent: f32, force: bool) -> Result<(), HwError> {
+        (**self).set_percent(id, percent, force)
+    }
+    fn restore_default(&mut self, id: &SensorId) -> Result<(), HwError> {
+        (**self).restore_default(id)
+    }
+    fn warnings(&self) -> &[String] {
+        (**self).warnings()
+    }
+    fn report(&self) -> String {
+        (**self).report()
+    }
+}
+
 pub trait Hardware: Send + std::fmt::Debug {
     /// 后端名，用于日志与 UI 分组。
     fn name(&self) -> &str;

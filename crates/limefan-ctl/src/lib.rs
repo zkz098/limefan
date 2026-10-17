@@ -24,13 +24,14 @@
 //!   唯一的胶水层，**不驱动 tick** —— tick 由宿主的时钟线程负责，所以同一套处理器
 //!   既能在服务里跑，也能在测试里被手动驱动。
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
 pub mod client;
 pub mod handler;
 pub mod protocol;
 pub mod server;
+pub mod singleton;
 
 pub use client::{CTL_TIMEOUT, CtlClient, connect_with_retry};
 pub use handler::EngineHandler;
@@ -40,3 +41,4 @@ pub use protocol::{
     ProfileDto, StatusPayload,
 };
 pub use server::{CtlHandler, CtlOutcome, CtlServer, HandlerFn};
+pub use singleton::{ENGINE_LOCK_NAME, EngineLock, LockError, LockOutcome};

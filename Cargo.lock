@@ -261,9 +261,11 @@ dependencies = [
  "limefan-backend-lhm",
  "limefan-config",
  "limefan-core",
+ "limefan-ctl",
  "limefan-engine",
  "limefan-ipc",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -291,6 +293,7 @@ dependencies = [
 name = "limefan-ctl"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "limefan-config",
  "limefan-core",
  "limefan-engine",
@@ -299,6 +302,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "windows-sys",
 ]
 
 [[package]]
@@ -319,6 +323,24 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "limefan-service"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "libc",
+ "limefan-backend-lhm",
+ "limefan-config",
+ "limefan-core",
+ "limefan-ctl",
+ "limefan-engine",
+ "limefan-ipc",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "windows-sys",
 ]
 
 [[package]]

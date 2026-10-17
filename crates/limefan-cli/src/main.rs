@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! limefan 命令行工具。
 //!
-//! 四组能力：
+//! 五组能力：
 //!
 //! * `profile` —— 管理 TOML 配置档（多套配置、"当前用哪套"）；
 //! * `validate` / `show` —— 校验与规范化配置，**不需要任何硬件**；
 //! * `sim` —— 用模拟硬件或真实硬件跑控制环，逐 tick 看曲线与指令；
-//! * `hardware` —— 直接与 LHM sidecar 对话：枚举传感器、读数、写占空比、诊断。
+//! * `hardware` —— 直接与 LHM sidecar 对话：枚举传感器、读数、写占空比、诊断；
+//! * `status` —— 引擎在不在跑、后端是谁、跑了多久。
+//!
+//! # 引擎在跑的时候，这个 CLI 是**客户端**
+//!
+//! 控制环可以常驻在 `limefan-service` 里。这时 CLI 不该再自己起一个引擎
+//! （两个引擎会互相把对方的写入判成"外部篡改"，风扇会在两个值之间跳）：
+//!
+//! * `status` / `sim --apply` / `calibrate` / `hardware set|restore` 会**通过引擎**执行；
+//! * 连不上引擎时才自己起一个临时的，并在退出时关掉；
+//! * `--direct` 可以强制直连硬件（诊断用）。
+//!
+//! 这个判断只看一件事：`\\.\pipe\limefan-ctl` 连得上吗。
 //!
 //! ```text
 //! limefan profile init                       # 写入示例配置并设为当前
@@ -17,6 +29,7 @@
 //! limefan hardware list                      # 看真实硬件上有什么
 //! limefan hardware doctor                    # 我的配置在这台机器上能用吗？
 //! limefan hardware set /lpc/nct6687d/control/0 60 --yes
+//! limefan status                              # 引擎在跑吗？
 //! ```
 
 use std::collections::BTreeMap;
@@ -30,6 +43,7 @@ use limefan_backend_lhm::{
 };
 use limefan_config::{LimefanConfig, ProfileStore};
 use limefan_core::{CalibrationOutcome, ScannerOptions, SensorId, Severity};
+use limefan_ctl::{CTL_PIPE, CtlClient, EngineLock, LockError, StatusPayload};
 use limefan_engine::{DryRunHardware, Engine, Hardware, MockHardware, demo_config, hardware::inventory_of};
 use limefan_ipc::{DEFAULT_LHM_PIPE, PipeName};
 
@@ -56,6 +70,16 @@ struct Cli {
     /// 需要时自动拉起 sidecar（可执行文件放在本程序旁边，或用 LIMEFAN_LHM_SIDECAR 指定）。
     #[arg(long, global = true)]
     spawn_sidecar: bool,
+
+    /// 控制面管道名（引擎宿主监听它）。
+    #[arg(long, global = true, value_name = "NAME", default_value = CTL_PIPE)]
+    ctl_pipe: String,
+
+    /// 不用已经在运行的引擎，一律直连硬件。
+    ///
+    /// 诊断用：正常情况下，引擎在跑时命令会通过引擎执行（否则两个写入者会互相打架）。
+    #[arg(long, global = true)]
+    direct: bool,
 
     #[command(subcommand)]
     command: Command,
@@ -101,6 +125,11 @@ enum Command {
     Hardware {
         #[command(subcommand)]
         command: HardwareCommand,
+    },
+    /// 引擎在跑吗？后端是谁？跑了多久？
+    Status {
+        #[command(flatten)]
+        source: ConfigSource,
     },
     /// 自动校准：扫出风扇的 %↔RPM 对应关系与启动/停止点。
     ///
@@ -277,6 +306,44 @@ struct SidecarSettings {
     spawn: bool,
 }
 
+/// 控制面设置：怎么找到引擎。
+#[derive(Debug, Clone)]
+struct CtlSettings {
+    pipe: PipeName,
+    timeout: Duration,
+    /// `--direct`：就算引擎在跑也直连硬件。
+    direct: bool,
+}
+
+impl CtlSettings {
+    /// 连上正在运行的引擎；连不上（或 `--direct`）返回 `None`。
+    ///
+    /// 刻意**不**重试：CLI 是交互式工具，"引擎没在跑"是一个正常且需要立刻
+    /// 告诉用户的答案，不是需要等一等的错误。
+    fn connect(&self) -> Option<CtlClient> {
+        if self.direct {
+            return None;
+        }
+        CtlClient::connect(&self.pipe, self.timeout).ok()
+    }
+
+    /// 起一个临时引擎之前要抢的锁。
+    ///
+    /// 抢不到说明"有引擎但连不上"（正在启动、或卡住了）—— 这时候**绝不能**
+    /// 再起一个，否则两个引擎会互相把对方的写入判成外部篡改。
+    fn take_engine_lock(&self) -> Result<EngineLock, Box<dyn std::error::Error>> {
+        match EngineLock::try_acquire() {
+            Ok(lock) => Ok(lock),
+            Err(LockError::AlreadyRunning) => Err(format!(
+                "已经有一个引擎在跑，但连不上它的控制面（{}）。\n                 它可能正在启动，或者卡住了。等一会儿再试；\n                 确认没有别的 limefan 进程的话，把 `limefan-service` 结束掉再重来。",
+                self.pipe.as_str()
+            )
+            .into()),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
 fn run(cli: Cli) -> AnyResult {
     let store = match &cli.config_dir {
         Some(dir) => ProfileStore::open(dir.clone()),
@@ -287,21 +354,160 @@ fn run(cli: Cli) -> AnyResult {
         timeout: Duration::from_millis(cli.sidecar_timeout_ms),
         spawn: cli.spawn_sidecar,
     };
+    let ctl = CtlSettings {
+        pipe: PipeName::new(&cli.ctl_pipe)?,
+        timeout: Duration::from_millis(cli.sidecar_timeout_ms.max(500)),
+        direct: cli.direct,
+    };
+    // 引擎在跑吗？连一次就够，之后所有命令共用这条连接。
+    let mut engine = ctl.connect();
     match cli.command {
         Command::Profile { command } => profile(&store, command),
         Command::Validate(source) => validate(&store, &source),
         Command::Show(source) => show(&store, &source),
         Command::ListSensors(source) => list_sensors(&store, &source),
-        Command::Hardware { command } => hardware(&sidecar, &store, command),
-        Command::Sim { source, backend, apply, ticks, script, loops, format } => {
-            sim(&sidecar, &store, &source, backend, apply, ticks, script.as_deref(), loops, format)
-        }
+        Command::Status { source } => status(&ctl, &store, &source),
+        Command::Hardware { command } => hardware(&sidecar, engine.as_mut(), &store, command),
+        Command::Sim { source, backend, apply, ticks, script, loops, format } => sim(
+            &sidecar,
+            &ctl,
+            engine.as_mut(),
+            &store,
+            &source,
+            backend,
+            apply,
+            ticks,
+            script.as_deref(),
+            loops,
+            format,
+        ),
         Command::Calibrate { id, all, yes, fast, save, profile, backend, interval_ms, quiet } => calibrate(
             &sidecar,
+            &ctl,
+            engine.as_mut(),
             &store,
             CalibrateRequest { id, all, yes, fast, save, profile, backend, interval_ms, quiet },
         ),
     }
+}
+
+// ------------------------------------------------------------------- status
+
+/// `limefan status`：引擎在跑吗？
+///
+/// 这是"平时到底有没有在控"这个问题的唯一答案来源，所以它必须同时说清三件事：
+/// 引擎在不在、后端是谁、配置从哪来。
+fn status(ctl: &CtlSettings, store: &ProfileStore, source: &ConfigSource) -> AnyResult {
+    println!("控制面管道  {}", ctl.pipe.as_str());
+    println!("引擎互斥体  {}", limefan_ctl::singleton::describe_location());
+    println!();
+
+    if ctl.direct {
+        println!("（--direct：跳过引擎，直连硬件）");
+        println!();
+    }
+
+    let connected = if ctl.direct { None } else { CtlClient::connect(&ctl.pipe, ctl.timeout).ok() };
+    match connected {
+        Some(mut client) => {
+            let status = client.status()?;
+            print_engine_status(&status);
+            let snapshot = client.snapshot()?;
+            print_running_controls(&snapshot, &status);
+            Ok(())
+        }
+        None => {
+            println!("引擎：没有在运行");
+            if EngineLock::is_held_by_another() {
+                println!("  ⚠ 但引擎互斥体被占着 —— 可能有一个引擎正在启动，或者卡住了。");
+                println!("    过几秒再看；确认没有别的 limefan 进程的话，把它结束掉。");
+            }
+            println!();
+            println!("让控制环常驻（推荐）：");
+            println!("  limefan-service --daemon --backend lhm");
+            println!();
+            println!("只想临时控一会儿（退出即停止）：");
+            println!("  limefan sim --backend lhm --apply --ticks 60");
+            println!();
+            println!("这份 CLI 将会用的配置：");
+            match resolve(store, source) {
+                Ok(resolved) => {
+                    println!("  {}", describe(&resolved));
+                    println!(
+                        "  控制点 {} 个（启用 {} 个）、曲线 {} 条",
+                        resolved.config.controls.len(),
+                        resolved.config.controls.iter().filter(|c| c.enabled).count(),
+                        resolved.config.curves.len()
+                    );
+                }
+                Err(error) => println!("  ⚠ 读不到配置：{error}"),
+            }
+            Ok(())
+        }
+    }
+}
+
+fn print_engine_status(status: &StatusPayload) {
+    println!("引擎：在运行");
+    println!("  版本        {}", status.version);
+    println!("  后端        {}", status.backend);
+    println!(
+        "  已跑        {} tick（约 {} 分 {} 秒）",
+        status.ticks,
+        status.uptime_seconds / 60,
+        status.uptime_seconds % 60
+    );
+    println!("  控制点      {} 个（启用 {} 个）", status.control_count, status.enabled_controls);
+    println!("  当前配置档  {}", status.current_profile.as_deref().unwrap_or("（无）"));
+    match &status.calibration {
+        Some(progress) => println!(
+            "  正在校准    {}（{}%，已记录 {} 点）",
+            progress.phase.label(),
+            progress.current_percent,
+            progress.points
+        ),
+        None => println!("  正在校准    无"),
+    }
+    if !status.warnings.is_empty() {
+        println!("  提示：");
+        for warning in &status.warnings {
+            println!("    ⚠ {warning}");
+        }
+    }
+}
+
+/// 列出正在被控的控制点。这是"它到底在控什么"的答案。
+fn print_running_controls(snapshot: &limefan_engine::Snapshot, status: &StatusPayload) {
+    let active: Vec<&limefan_engine::ControlSnapshot> =
+        snapshot.controls.iter().filter(|control| control.enabled).collect();
+    if active.is_empty() {
+        return;
+    }
+    println!();
+    println!("控制点：");
+    for control in active {
+        let command = control.command.map_or("—".to_string(), |v| format!("{v:.0}%"));
+        let hardware = control.hardware_percent.map_or("—".to_string(), |v| format!("{v:.0}%"));
+        let rpm = control.rpm.map_or("—".to_string(), |v| format!("{v:.0} rpm"));
+        let mode = if control.manual {
+            "手动".to_string()
+        } else {
+            control.curve.clone().unwrap_or_else(|| "（未绑曲线）".to_string())
+        };
+        let mut flags = Vec::new();
+        if control.external_override {
+            flags.push("别的程序在写");
+        }
+        if control.in_avoid {
+            flags.push("在回避区");
+        }
+        if !control.activated {
+            flags.push("未接管");
+        }
+        let flags = if flags.is_empty() { String::new() } else { format!("  ⚠ {}", flags.join("、")) };
+        println!("  {:<34} {:<10} 指令 {command:>4} → 硬件 {hardware:>4}  {rpm}{flags}", control.id, mode);
+    }
+    let _ = status;
 }
 
 // ------------------------------------------------------------------ profile
@@ -529,7 +735,12 @@ fn open_session(settings: &SidecarSettings) -> Result<Session, Box<dyn std::erro
     }
 }
 
-fn hardware(settings: &SidecarSettings, store: &ProfileStore, command: HardwareCommand) -> AnyResult {
+fn hardware(
+    settings: &SidecarSettings,
+    engine: Option<&mut CtlClient>,
+    store: &ProfileStore,
+    command: HardwareCommand,
+) -> AnyResult {
     match command {
         HardwareCommand::List => {
             let session = open_session(settings)?;
@@ -579,6 +790,26 @@ fn hardware(settings: &SidecarSettings, store: &ProfileStore, command: HardwareC
             if !(0.0..=100.0).contains(&percent) || !percent.is_finite() {
                 return Err(format!("占空比必须落在 0..=100，收到 {percent}").into());
             }
+            // 引擎在跑的时候**必须**通过引擎写：两个进程同时写同一批寄存器，
+            // 会互相把对方的写入判成"外部篡改"，风扇在两个值之间来回跳。
+            if let Some(client) = engine {
+                if !yes {
+                    println!("将要执行：通过引擎把 {id} 设为 {percent}%（进入手动模式）");
+                    println!("没有实际写入。确认无误后加 --yes。");
+                    return Ok(());
+                }
+                client.set_manual(&id, percent)?;
+                println!("已通过引擎设置：{id} → {percent}%（手动模式）");
+                if force {
+                    client.set_force_apply(&id, true)?;
+                    println!("（并打开了 force_apply：检测到外部篡改时会抢回控制权）");
+                }
+                // 刻意**不**立刻打印快照：引擎的下一拍还没跑，快照里的指令还是旧值，
+                // 打印出来会让人以为"设了但没生效"。实际指令用 `limefan status` 看。
+                println!("（引擎会在后续 tick 里按步进限幅逐步到达）");
+                return Ok(());
+            }
+
             let mut session = open_session(settings)?;
             if !yes {
                 println!("将要执行：把 {id} 设为 {percent}%{}", if force { "（强制写一次）" } else { "" });
@@ -593,6 +824,17 @@ fn hardware(settings: &SidecarSettings, store: &ProfileStore, command: HardwareC
             Ok(())
         }
         HardwareCommand::Restore { id, yes } => {
+            if let Some(client) = engine {
+                if !yes {
+                    println!("将要执行：通过引擎把 {id} 交还固件。");
+                    println!("没有实际写入。确认无误后加 --yes。");
+                    return Ok(());
+                }
+                client.restore_control(&id)?;
+                println!("已通过引擎交还固件：{id}");
+                return Ok(());
+            }
+
             let mut session = open_session(settings)?;
             if !yes {
                 println!("将要执行：把 {id} 交还固件（BIOS 曲线 / 显卡 zero-RPM）。");
@@ -993,7 +1235,13 @@ struct CalibrateRequest {
 }
 
 /// 校准需要写 PWM 且会把风扇拉到满速，所以单独走一条路径，不经过引擎。
-fn calibrate(settings: &SidecarSettings, store: &ProfileStore, request: CalibrateRequest) -> AnyResult {
+fn calibrate(
+    settings: &SidecarSettings,
+    ctl: &CtlSettings,
+    engine: Option<&mut CtlClient>,
+    store: &ProfileStore,
+    request: CalibrateRequest,
+) -> AnyResult {
     if !request.yes {
         println!("校准会真的驱动风扇，包括短时间拉到满速。");
         println!("期间请勿让机器处于高负载（满速是为了量出上限，但低占空比阶段散热会变弱）。");
@@ -1027,41 +1275,67 @@ fn calibrate(settings: &SidecarSettings, store: &ProfileStore, request: Calibrat
         println!("⚠ --fast：稳定性判定更松、每级等得更短，同样只建议用来先跑通链路。");
     }
 
-    let (process, hardware) = open_calibration_hardware(settings, request.backend, &resolved.config)?;
-    let _process_guard = process;
-
     // 校准跑在**引擎**里，而不是由 CLI 直接驱动控制点。
     //
     // 这样被校准的那个控制点由扫描器驱动，**其它控制点照常按曲线工作** ——
     // 早先 CLI 自己驱动时，一台有 7 个风扇的机器上另外 6 个会一直停在
     // BIOS 最后设的占空比上，没人管。
-    let mut engine = Engine::new(hardware, resolved.config.clone())?;
-    print_issues(&engine);
-
     let mut results: Vec<(String, CalibrationOutcome)> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
-    for (control_id, label) in &targets {
-        println!();
-        println!("=== 校准 {label}（{control_id}）===");
-        if let Err(error) = engine.start_calibration(control_id, options) {
-            println!("✗ 无法开始：{error}");
-            failures.push(format!("{control_id}：{error}"));
-            continue;
-        }
-        match drive_calibration(&mut engine, control_id, interval, request.quiet) {
-            Ok(outcome) => {
-                print_outcome(&outcome);
-                results.push((control_id.clone(), outcome));
-            }
-            Err(error) => {
-                println!("✗ 中止：{error}");
-                failures.push(format!("{control_id}：{error}"));
-            }
-        }
-    }
 
-    // 无论成功失败，都把控制权交还固件（引擎析构时也会做，这里是显式的）。
-    engine.restore_all();
+    if let Some(client) = engine {
+        // 引擎已经在跑：校准交给它，CLI 只是看进度。
+        eprintln!("（引擎已经在运行，校准将通过它执行；期间其它控制点照常按曲线工作）");
+        for (control_id, label) in &targets {
+            println!();
+            println!("=== 校准 {label}（{control_id}）===");
+            if let Err(error) = client.start_calibration(control_id, request.fast) {
+                println!("✗ 无法开始：{error}");
+                failures.push(format!("{control_id}：{error}"));
+                continue;
+            }
+            match watch_engine_calibration(client, control_id, interval, request.quiet) {
+                Ok(outcome) => {
+                    print_outcome(&outcome);
+                    results.push((control_id.clone(), outcome));
+                }
+                Err(error) => {
+                    println!("✗ 中止：{error}");
+                    failures.push(format!("{control_id}：{error}"));
+                }
+            }
+        }
+    } else {
+        if !ctl.direct {
+            // 没有引擎在跑：自己起一个临时的，但先抢锁（抢不到 = 有引擎但连不上）。
+            let _lock = ctl.take_engine_lock()?;
+        }
+        let (process, hardware) = open_calibration_hardware(settings, request.backend, &resolved.config)?;
+        let _process_guard = process;
+        let mut engine = Engine::new(hardware, resolved.config.clone())?;
+        print_issues(&engine);
+        for (control_id, label) in &targets {
+            println!();
+            println!("=== 校准 {label}（{control_id}）===");
+            if let Err(error) = engine.start_calibration(control_id, options) {
+                println!("✗ 无法开始：{error}");
+                failures.push(format!("{control_id}：{error}"));
+                continue;
+            }
+            match drive_calibration(&mut engine, control_id, interval, request.quiet) {
+                Ok(outcome) => {
+                    print_outcome(&outcome);
+                    results.push((control_id.clone(), outcome));
+                }
+                Err(error) => {
+                    println!("✗ 中止：{error}");
+                    failures.push(format!("{control_id}：{error}"));
+                }
+            }
+        }
+        // 无论成功失败，都把控制权交还固件（引擎析构时也会做，这里是显式的）。
+        engine.restore_all();
+    }
 
     if request.save && !results.is_empty() {
         let mut config = resolved.config.clone();
@@ -1145,6 +1419,49 @@ fn pick_targets(
 }
 
 /// 驱动一个控制点的完整扫描。返回结果或中止原因。
+/// 通过引擎看一次校准：轮询进度，直到结束。
+fn watch_engine_calibration(
+    client: &mut CtlClient,
+    control_id: &str,
+    interval: Duration,
+    quiet: bool,
+) -> Result<CalibrationOutcome, Box<dyn std::error::Error>> {
+    let mut last_phase = None;
+    loop {
+        let snapshot = client.snapshot()?;
+        if !quiet && let Some(progress) = snapshot.calibration {
+            let phase_changed = last_phase != Some(progress.phase);
+            last_phase = Some(progress.phase);
+            if phase_changed {
+                println!();
+                println!("  [{:>4}s] {}", progress.elapsed_ticks, progress.phase.label());
+            }
+            let rpm = snapshot
+                .controls
+                .iter()
+                .find(|control| control.id == control_id)
+                .and_then(|control| control.rpm);
+            println!(
+                "  [{:>4}s] {:>5.0}% → {:>6}   已记录 {} 点",
+                progress.elapsed_ticks,
+                progress.current_percent,
+                rpm.map_or("读不到".to_string(), |value| format!("{value:.0} rpm")),
+                progress.points
+            );
+        }
+
+        if let Some(result) = client.take_calibration_result()? {
+            return match result {
+                limefan_ctl::CalibrationResultPayload::Done { outcome, .. } => Ok(outcome),
+                limefan_ctl::CalibrationResultPayload::Aborted { reason, .. } => {
+                    Err(reason.to_string().into())
+                }
+            };
+        }
+        std::thread::sleep(interval);
+    }
+}
+
 /// 驱动引擎的 tick，直到校准任务结束。返回结果或中止原因。
 fn drive_calibration(
     engine: &mut Engine,
@@ -1214,6 +1531,8 @@ fn print_outcome(outcome: &CalibrationOutcome) {
 #[allow(clippy::too_many_arguments)]
 fn sim(
     settings: &SidecarSettings,
+    ctl: &CtlSettings,
+    engine: Option<&mut CtlClient>,
     store: &ProfileStore,
     source: &ConfigSource,
     backend: Backend,
@@ -1243,11 +1562,28 @@ fn sim(
             if script_path.is_some() {
                 eprintln!("提示：--script 只对 --backend fake 有效，已忽略。");
             }
+            let inputs = curve_inputs(&resolved.config);
+
+            // 引擎已经在跑 → 通过它执行，而不是再起一个。
+            //
+            // 两个引擎同时写同一批寄存器会互相把对方的写入判成"外部篡改"，
+            // 风扇会在两个值之间来回跳 —— 这是最难查的一类故障。
+            if apply && let Some(client) = engine {
+                eprintln!("⚠ --apply：引擎已经在运行，将通过它执行（不会再起一个）。");
+                eprintln!("  这份配置会**临时**应用到引擎上，跑完自动放回原来的配置。");
+                return drive_through_engine(client, &resolved.config, ticks, format, &inputs);
+            }
+            if apply && !ctl.direct {
+                // 没有引擎在跑：自己起一个临时的，但必须先抢锁 —— 抢不到说明
+                // "有引擎但连不上"，那时候起第二个是最糟的选择。
+                let _lock = ctl.take_engine_lock()?;
+                return run_temp_engine(settings, resolved, ticks, format, inputs);
+            }
+
             let session = open_session(settings)?;
             // sidecar 是我们拉起来的话，得让它活到引擎用完为止。
             let _process_guard = session.process;
             let hardware = session.hardware;
-            let inputs = curve_inputs(&resolved.config);
             if apply {
                 eprintln!("⚠ --apply：开始真实控制（退出时会把控制权交还固件）");
                 let mut engine = Engine::new(Box::new(hardware), resolved.config)?;
@@ -1264,6 +1600,48 @@ fn sim(
             }
         }
     }
+}
+
+/// 自己起一个**临时**引擎跑一段（没有常驻引擎时）。
+fn run_temp_engine(
+    settings: &SidecarSettings,
+    resolved: Resolved,
+    ticks: u64,
+    format: OutputFormat,
+    inputs: std::collections::BTreeSet<String>,
+) -> AnyResult {
+    let session = open_session(settings)?;
+    let _process_guard = session.process;
+    eprintln!("⚠ --apply：开始真实控制（退出时会把控制权交还固件）");
+    let mut engine = Engine::new(Box::new(session.hardware), resolved.config)?;
+    print_issues(&engine);
+    drive(&mut engine, ticks, format, &inputs)
+}
+
+/// 通过常驻引擎跑一段：临时应用这份配置，跑完放回原来的。
+fn drive_through_engine(
+    client: &mut CtlClient,
+    config: &LimefanConfig,
+    ticks: u64,
+    format: OutputFormat,
+    inputs: &std::collections::BTreeSet<String>,
+) -> AnyResult {
+    let previous = client.config_toml()?;
+    let toml = limefan_config::to_toml_string(config)?;
+    for issue in client.apply_config(&toml)? {
+        eprintln!("  ! {issue}");
+    }
+    let result = watch_engine(client, config, ticks, format, inputs);
+
+    // 无论跑得成不成，都要把引擎原来的配置放回去。
+    match client.apply_config(&previous) {
+        Ok(_) => println!("（已把引擎原来的配置放回）"),
+        Err(error) => {
+            eprintln!("⚠ 没能把引擎原来的配置放回：{error}");
+            eprintln!("  请重启 limefan-service，或用 `limefan profile use NAME` 重新载入配置档。");
+        }
+    }
+    result
 }
 
 fn print_issues(engine: &Engine) {
@@ -1292,44 +1670,124 @@ fn drive(
     format: OutputFormat,
     inputs: &std::collections::BTreeSet<String>,
 ) -> AnyResult {
-    // 只显示启用了的控制点：这张表说的是"控制环在做什么"，
-    // 未启用的（例如 adopt 默认跳过的显卡风扇）出现在这里只会让人困惑。
-    //
-    // "是否启用"取自配置而不是快照：快照在第一个 tick 之前是空的，
-    // 用它判断会把所有控制点都过滤掉（真机上第一跑就是空表）。
-    let enabled_ids: std::collections::BTreeSet<String> = engine
-        .config()
-        .controls
-        .iter()
-        .filter(|control| control.enabled)
-        .map(|control| control.id.clone())
-        .collect();
-    let active: Vec<limefan_engine::ControlInfo> =
-        engine.controls_info().iter().filter(|control| enabled_ids.contains(&control.id)).cloned().collect();
-    let active_ids: std::collections::BTreeSet<&str> =
-        active.iter().map(|control| control.id.as_str()).collect();
-    let labels = control_labels(&active);
-    let hidden = engine.controls_info().len().saturating_sub(active.len());
+    let all: Vec<(String, String)> =
+        engine.controls_info().iter().map(|control| (control.id.clone(), control.name.clone())).collect();
+    let config = engine.config();
+    let mut printer = TablePrinter::new(&config, &all, format, inputs);
+    printer.header();
+    for _ in 0..ticks {
+        printer.row(engine.tick());
+    }
+    printer.finish()
+}
 
-    match format {
-        OutputFormat::Table => {
-            println!("{:>4}  {:<8} {:<26} {}", "tick", "曲线输入", "曲线（名字=输出）", labels.join("   "));
-            println!("{}", "-".repeat(100));
-            if hidden > 0 {
-                println!("（另有 {hidden} 个未启用的控制点没有显示）");
-            }
+/// 通过**引擎**看控制环：逐 tick 取快照并打印。
+///
+/// 引擎在跑的时候，CLI 不驱动 tick —— 那是引擎宿主的时钟线程在做的事。
+/// 这里只读快照，所以 `--apply` 的意思变成"让引擎临时按这份配置控一会儿"。
+fn watch_engine(
+    client: &mut CtlClient,
+    config: &LimefanConfig,
+    ticks: u64,
+    format: OutputFormat,
+    inputs: &std::collections::BTreeSet<String>,
+) -> AnyResult {
+    let first = client.snapshot()?;
+    let all: Vec<(String, String)> =
+        first.controls.iter().map(|control| (control.id.clone(), control.name.clone())).collect();
+    let mut printer = TablePrinter::new(config, &all, format, inputs);
+    printer.header();
+
+    // 快照的 seq 是引擎的全局 tick 计数，这里只关心"看了几拍"。
+    let mut seen = 0u64;
+    while seen < ticks {
+        let snapshot = client.snapshot()?;
+        if snapshot.seq == first.seq && seen > 0 {
+            // 引擎还没推进（tick 周期比我们的轮询长）：等下一拍。
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
         }
-        OutputFormat::Csv => println!("tick,temps,curves,controls"),
-        OutputFormat::Json => {}
+        seen += 1;
+        printer.row(&snapshot);
+        if seen < ticks {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    printer.finish()
+}
+
+/// 表格打印：三种格式共用同一份"这一 tick 显示什么"的逻辑。
+struct TablePrinter<'a> {
+    format: OutputFormat,
+    /// (控制点 id, 列名)，只含启用了的控制点。
+    columns: Vec<(String, String)>,
+    inputs: &'a std::collections::BTreeSet<String>,
+    hidden: usize,
+    json_rows: Vec<serde_json::Value>,
+    printed: u64,
+}
+
+impl<'a> TablePrinter<'a> {
+    fn new(
+        config: &LimefanConfig,
+        all: &[(String, String)],
+        format: OutputFormat,
+        inputs: &'a std::collections::BTreeSet<String>,
+    ) -> Self {
+        // 只显示启用了的控制点：这张表说的是"控制环在做什么"，
+        // 未启用的（例如 adopt 默认跳过的显卡风扇）出现在这里只会让人困惑。
+        //
+        // "是否启用"取自配置而不是快照：快照在第一个 tick 之前是空的，
+        // 用它判断会把所有控制点都过滤掉（真机上第一跑就是空表）。
+        let enabled: std::collections::BTreeSet<&str> =
+            config.controls.iter().filter(|control| control.enabled).map(|c| c.id.as_str()).collect();
+        let shown: Vec<(String, String)> =
+            all.iter().filter(|(id, _)| enabled.contains(id.as_str())).cloned().collect();
+        let labels = dedup_labels(
+            &shown
+                .iter()
+                .map(|(id, name)| {
+                    // 没有名字的控制点用 id 尾段，否则列头会是一串空白。
+                    if name.is_empty() {
+                        id.rsplit('/').next().unwrap_or(id).to_string()
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+        let columns: Vec<(String, String)> = shown.into_iter().map(|(id, _)| id).zip(labels).collect();
+        let hidden = all.len().saturating_sub(columns.len());
+        Self { format, columns, inputs, hidden, json_rows: Vec::new(), printed: 0 }
     }
 
-    let mut json_rows = Vec::new();
-    for _ in 0..ticks {
-        let snapshot = engine.tick();
+    fn header(&mut self) {
+        let labels: Vec<&str> = self.columns.iter().map(|(_, label)| label.as_str()).collect();
+        match self.format {
+            OutputFormat::Table => {
+                println!(
+                    "{:>4}  {:<8} {:<26} {}",
+                    "tick",
+                    "曲线输入",
+                    "曲线（名字=输出）",
+                    labels.join("   ")
+                );
+                println!("{}", "-".repeat(100));
+                if self.hidden > 0 {
+                    println!("（另有 {} 个未启用的控制点没有显示）", self.hidden);
+                }
+            }
+            OutputFormat::Csv => println!("tick,temps,curves,controls"),
+            OutputFormat::Json => {}
+        }
+    }
+
+    fn row(&mut self, snapshot: &limefan_engine::Snapshot) {
+        self.printed += 1;
         let temperature = snapshot
             .temps
             .iter()
-            .filter(|(id, _)| inputs.is_empty() || inputs.contains(*id))
+            .filter(|(id, _)| self.inputs.is_empty() || self.inputs.contains(*id))
             .filter_map(|(_, value)| value.filter(|v| v.is_finite()))
             .fold(f32::NAN, f32::max);
         let curves = snapshot
@@ -1338,34 +1796,43 @@ fn drive(
             .map(|(name, value)| format!("{name}={}", value.map_or("—".into(), |v| format!("{v:.0}"))))
             .collect::<Vec<_>>()
             .join(" ");
+        let order: std::collections::BTreeMap<&str, usize> =
+            self.columns.iter().enumerate().map(|(index, (id, _))| (id.as_str(), index)).collect();
+        let mut by_column: Vec<Option<&limefan_engine::ControlSnapshot>> = vec![None; self.columns.len()];
+        for control in &snapshot.controls {
+            if let Some(index) = order.get(control.id.as_str()) {
+                by_column[*index] = Some(control);
+            }
+        }
 
-        match format {
+        match self.format {
             OutputFormat::Table => {
-                let controls = snapshot
-                    .controls
+                let cells: Vec<String> = by_column
                     .iter()
-                    .filter(|control| active_ids.contains(control.id.as_str()))
-                    .map(|control| {
-                        let command = control.command.map_or("—".into(), |v| format!("{v:.0}%"));
-                        let hardware = control.hardware_percent.map_or("—".into(), |v| format!("{v:.0}%"));
-                        let rpm = control.rpm.map_or("—".into(), |v| format!("{v:.0}"));
-                        let flag = if control.external_override {
-                            "!"
-                        } else if control.in_avoid {
-                            "~"
-                        } else {
-                            ""
-                        };
-                        format!("{command}→{hardware} /{rpm}{flag}")
+                    .map(|control| match control {
+                        None => "—".to_string(),
+                        Some(control) => {
+                            let command = control.command.map_or("—".into(), |v| format!("{v:.0}%"));
+                            let hardware =
+                                control.hardware_percent.map_or("—".into(), |v| format!("{v:.0}%"));
+                            let rpm = control.rpm.map_or("—".into(), |v| format!("{v:.0}"));
+                            let flag = if control.external_override {
+                                "!"
+                            } else if control.in_avoid {
+                                "~"
+                            } else {
+                                ""
+                            };
+                            format!("{command}→{hardware} /{rpm}{flag}")
+                        }
                     })
-                    .collect::<Vec<_>>()
-                    .join("   ");
+                    .collect();
                 println!(
                     "{:>4}  {:<8} {:<26} {}",
-                    snapshot.seq,
+                    self.printed,
                     if temperature.is_finite() { format!("{temperature:.1}") } else { "—".into() },
                     curves,
-                    controls
+                    cells.join("   ")
                 );
                 for error in &snapshot.errors {
                     println!("      ! {error}");
@@ -1380,22 +1847,23 @@ fn drive(
                         .collect::<Vec<_>>()
                         .join(";")
                 };
-                let controls = snapshot
-                    .controls
+                let controls = self
+                    .columns
                     .iter()
-                    .filter(|control| active_ids.contains(control.id.as_str()))
-                    .map(|control| {
+                    .zip(by_column.iter())
+                    .map(|((id, _), control)| {
                         format!(
-                            "{}={}",
-                            control.id,
-                            control.command.map_or("-".into(), |v| format!("{v:.2}"))
+                            "{id}={}",
+                            control
+                                .and_then(|control| control.command)
+                                .map_or("-".into(), |v| format!("{v:.2}"))
                         )
                     })
                     .collect::<Vec<_>>()
                     .join(";");
                 println!(
                     "{},\"{}\",\"{}\",\"{controls}\"",
-                    snapshot.seq,
+                    self.printed,
                     join(&snapshot.temps),
                     snapshot
                         .curves
@@ -1409,8 +1877,9 @@ fn drive(
                 );
             }
             OutputFormat::Json => {
-                json_rows.push(serde_json::json!({
-                    "tick": snapshot.seq,
+                self.json_rows.push(serde_json::json!({
+                    "tick": self.printed,
+                    "engineTick": snapshot.seq,
                     "temps": snapshot.temps,
                     "curves": snapshot.curves,
                     "controls": snapshot.controls.iter().map(|control| serde_json::json!({
@@ -1426,10 +1895,13 @@ fn drive(
             }
         }
     }
-    if format == OutputFormat::Json {
-        println!("{}", serde_json::to_string_pretty(&json_rows)?);
+
+    fn finish(self) -> AnyResult {
+        if self.format == OutputFormat::Json {
+            println!("{}", serde_json::to_string_pretty(&self.json_rows)?);
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// 表格里的控制点列名。
@@ -1437,19 +1909,30 @@ fn drive(
 /// 用**名字**而不是 id 尾段：`/gpu-nvidia/0/control/1` 与
 /// `/lpc/nct6701d/0/control/1` 的尾段都是 `ctl1`，真机上第一跑就撞了。
 /// 名字仍然可能重复（用户改过名、厂商给同一个名字），所以再加一次去重。
+#[cfg_attr(not(test), allow(dead_code))]
 fn control_labels(controls: &[limefan_engine::ControlInfo]) -> Vec<String> {
-    let mut seen: BTreeMap<String, u32> = BTreeMap::new();
-    controls
+    let names: Vec<String> = controls
         .iter()
         .map(|control| {
-            let base = if control.name.is_empty() {
+            if control.name.is_empty() {
                 control.id.rsplit('/').next().unwrap_or(&control.id).to_string()
             } else {
                 control.name.clone()
-            };
-            let count = seen.entry(base.clone()).or_insert(0);
+            }
+        })
+        .collect();
+    dedup_labels(&names)
+}
+
+/// 名字去重：同名时加 `#2`、`#3`。
+fn dedup_labels(names: &[String]) -> Vec<String> {
+    let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+    names
+        .iter()
+        .map(|name| {
+            let count = seen.entry(name.clone()).or_insert(0);
             *count += 1;
-            if *count > 1 { format!("{base}#{count}") } else { base }
+            if *count > 1 { format!("{name}#{count}") } else { name.clone() }
         })
         .collect()
 }

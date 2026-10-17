@@ -1,0 +1,35 @@
+[package]
+name = "limefan-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "limefan 守护进程：常驻控制环 + 控制面 IPC + sidecar 监督"
+categories.workspace = true
+keywords.workspace = true
+
+[[bin]]
+name = "limefan-service"
+path = "src/main.rs"
+
+[dependencies]
+limefan-core = { workspace = true }
+limefan-config = { workspace = true }
+limefan-engine = { workspace = true }
+limefan-ipc = { workspace = true }
+limefan-ctl = { workspace = true }
+limefan-backend-lhm = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

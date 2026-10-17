@@ -270,6 +270,21 @@ impl Engine {
         self.degraded
     }
 
+    /// 后端恢复之后清掉"已降级"状态，让控制点重新接管。
+    ///
+    /// `degraded` 原本只置位、从不清除，于是 sidecar 被重启、后端重新可用之后，
+    /// 引擎会**永久**停在"已交还固件"的状态里 —— 表现就是"风扇再也不受控了，
+    /// 重启服务才好"。监督者确认后端恢复时调这个。
+    ///
+    /// 控制点不需要在这里重新激活：它们是"未激活"状态，下一 tick 会从硬件当前
+    /// 读数出发重新接管（与校准结束后一样）。
+    pub fn clear_degraded(&mut self) -> bool {
+        let was = self.degraded;
+        self.degraded = false;
+        self.refresh_failures = 0;
+        was
+    }
+
     /// 推进一个 tick。
     pub fn tick(&mut self) -> &Snapshot {
         if self.shutdown {
@@ -603,6 +618,20 @@ impl Engine {
         for id in ids {
             let _ = self.hardware.restore_default(&id);
         }
+    }
+
+    /// 把**一个**控制点交还固件（其它控制点不受影响）。
+    ///
+    /// 用于"这一路我想让 BIOS 自己管"的场景 —— 与 `restore_all` 的区别是它只
+    /// 碰一个控制点。返回 `false` 表示没有这个控制点。
+    pub fn restore_control(&mut self, control_id: &str) -> bool {
+        let Some(control) = self.controls.iter_mut().find(|c| c.config().id == control_id) else {
+            return false;
+        };
+        control.deactivate();
+        let id = control.config().id.clone();
+        let _ = self.hardware.restore_default(&id);
+        true
     }
 
     /// 关闭引擎：交还控制权并关闭硬件。

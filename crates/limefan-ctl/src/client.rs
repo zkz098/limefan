@@ -88,6 +88,18 @@ impl CtlClient {
         Ok(response.result)
     }
 
+    /// 取当前生效的配置（TOML 文本）。
+    pub fn config_toml(&mut self) -> Result<String, IpcError> {
+        let response = self.call(CtlRequest::Config)?;
+        response.config.ok_or(IpcError::Incomplete("config"))
+    }
+
+    /// 临时应用一份配置（不落盘）。返回校验提示。
+    pub fn apply_config(&mut self, toml: &str) -> Result<Vec<String>, IpcError> {
+        let response = self.call(CtlRequest::ApplyConfig { toml: toml.to_string() })?;
+        Ok(response.warnings)
+    }
+
     pub fn profiles(&mut self) -> Result<Vec<ProfileDto>, IpcError> {
         let response = self.call(CtlRequest::Profiles)?;
         response.profiles.ok_or(IpcError::Incomplete("profiles"))
@@ -130,6 +142,12 @@ impl CtlClient {
 
     pub fn cancel_calibration(&mut self) -> Result<(), IpcError> {
         self.call(CtlRequest::CancelCalibration)?;
+        Ok(())
+    }
+
+    /// 把一个控制点交还固件。
+    pub fn restore_control(&mut self, control: &str) -> Result<(), IpcError> {
+        self.call(CtlRequest::RestoreControl { control: control.to_string() })?;
         Ok(())
     }
 
