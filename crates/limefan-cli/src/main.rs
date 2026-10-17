@@ -104,6 +104,11 @@ enum ProfileCommand {
         #[arg(long, short)]
         yes: bool,
     },
+    /// 打印规范化后的完整 TOML（补全默认值之后的形式）。
+    Show {
+        /// 配置档名字；省略则用当前配置档。
+        name: Option<String>,
+    },
     /// 打印配置目录。
     Path,
 }
@@ -220,6 +225,7 @@ fn profile(store: &ProfileStore, command: ProfileCommand) -> AnyResult {
             }
             Ok(())
         }
+        ProfileCommand::Show { name } => show(store, &ConfigSource { path: None, profile: name }),
         ProfileCommand::Path => {
             println!("{}", store.root().display());
             Ok(())

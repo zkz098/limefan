@@ -344,6 +344,41 @@ percent = 40.0
     }
 
     #[test]
+    fn graph_without_points_is_rejected_with_a_useful_message() {
+        let text = format!(
+            "format_version = {FORMAT_VERSION}\n[[curves]]\nname = \"a\"\ntype = \"graph\"\n\
+             temperature_source = \"/x/temp\"\n"
+        );
+        let error = parse(&text).unwrap_err();
+        assert!(error.to_string().contains("points"), "错误信息应当点出缺哪个字段：{error}");
+    }
+
+    #[test]
+    fn every_other_curve_field_can_be_omitted() {
+        // 除了 id / points，其它字段都应当有默认值，让手写配置尽量短。
+        let text = format!(
+            r#"
+format_version = {FORMAT_VERSION}
+[[curves]]
+name = "l"
+type = "linear"
+[[curves]]
+name = "f"
+type = "flat"
+[[curves]]
+name = "m"
+type = "mix"
+[[controls]]
+id = "/lpc/x/control/0"
+"#
+        );
+        let config = parse(&text).unwrap();
+        assert_eq!(config.curves.len(), 3);
+        assert_eq!(config.controls.len(), 1);
+        assert!(!config.controls[0].enabled);
+    }
+
+    #[test]
     fn unknown_curve_type_is_a_parse_error_not_a_panic() {
         let text = format!("format_version = {FORMAT_VERSION}\n[[curves]]\nname = \"a\"\ntype = \"nope\"\n");
         assert!(parse(&text).is_err());

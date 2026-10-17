@@ -709,7 +709,7 @@ docs/configuration.md              新增：配置格式、字段速查、迁移
 **验收结果**
 
 ```
-cargo test --workspace                                174 个测试全绿
+cargo test --workspace                                176 个测试全绿
 cargo clippy --workspace --all-targets -D warnings    0 告警
 cargo check --workspace --target x86_64-pc-windows-gnu 通过
 profile init → validate → sim --script                全流程无警告

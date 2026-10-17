@@ -137,10 +137,14 @@ impl Default for LinearConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub struct GraphConfig {
+    /// 控制点。**必填**——省略它等于让软件用一条用户没写过的曲线去控风扇，
+    /// 报 `missing field points` 比静默替换要诚实。
     pub points: Vec<CurvePoint>,
+    #[serde(default)]
     pub temperature_source: SensorId,
+    #[serde(default)]
     pub hysteresis: HysteresisConfig,
 }
 
