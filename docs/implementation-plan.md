@@ -641,6 +641,8 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 | 6 | 超时后连接状态未知：迟到的响应会留在 channel 里被下一次调用当成自己的答案 | 最难查的一类 bug：拿到"上一次的答案" | `a_poisoned_client_reports_a_transient_error_instead_of_mispairing_responses` |
 | 7 | 重连失败后 `client` 变 `None` 但"这个后端应该在工作"的意图没变；只用 `client.is_some()` 判断会让一次抖动把后端**永久**打掉 | 一次 sidecar 重启之后再也不恢复 | `a_dead_sidecar_is_reported_and_a_restarted_one_is_picked_up` |
 | 8 | "GPU Core" 里的 `core` 会被"CPU 温度"的打分规则加分，于是显卡温度被当成 CPU 温度源 | 曲线跟着显卡走 | `adopt_returns_nothing_when_no_temperature_looks_like_the_role` |
+| 9 | 为了"让读线程能被叫停"而把流设成非阻塞：Windows 命名管道的非阻塞是 `PIPE_NOWAIT`，而 interprocess 的读写走 overlapped I/O —— MSDN 明确说两者不能混用 | 帧头 4 字节写出去了、载荷写入返回 0 字节，对面读到半个帧报 `Unable to read beyond the end of the stream` | `frame_writer_resumes_across_would_block_without_duplicating`（写 0 字节是硬错误，不会静默错位） |
+| 10 | 客户端"没关连接就消失"（读线程还阻塞在 read 上）时，服务端会一直阻塞在 read 上：单连接的服务端因此**再也接不了新连接**，表现是"客户端重启之后连不上" | 重连永远失败 | 服务端每条连接一个线程 + 多管道实例；`a_dead_sidecar_is_reported_and_a_restarted_one_is_picked_up` |
 
 ## 10. 风险登记册
 

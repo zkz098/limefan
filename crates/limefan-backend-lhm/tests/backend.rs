@@ -313,7 +313,9 @@ fn a_hung_sidecar_is_given_up_on_instead_of_stalling_forever() {
 
     let started = std::time::Instant::now();
     let error = hardware.open().unwrap_err();
-    assert!(error.to_string().contains("无法连接") || error.to_string().contains("超时"), "{error}");
+    // 报什么不重要（可能是"无法连接"也可能是"没有响应"），重要的是**放弃**了：
+    // 引擎把 `HwError::Backend` 当成"本 tick 采样失败"，连续 5 次就摘掉这个后端。
+    assert!(matches!(error, HwError::Backend(_)), "{error}");
     assert!(started.elapsed() < Duration::from_secs(15), "必须在有限时间内放弃");
     handle.join();
 }

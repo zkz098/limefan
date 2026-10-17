@@ -306,6 +306,15 @@ internal sealed class UnsupportedSensorException(string message) : Exception(mes
 
 internal static class Program
 {
+    /// <summary>
+    /// 允许同时存在的管道实例数。
+    ///
+    /// 必须大于 1：客户端可能"没关连接就消失"（例如调用超时之后重连 —— 它那边的
+    /// 读线程还阻塞在 read 上，句柄没关），那条僵尸连接会一直占着它自己那一个实例。
+    /// 只有 1 个实例时，新连接直接连不上，表现就是"客户端重启之后再也连不上"。
+    /// </summary>
+    private const int MaxConnections = 4;
+
     private static int Main(string[] args)
     {
         string? pipeName = null;
@@ -372,32 +381,53 @@ internal static class Program
         Console.Error.WriteLine($"lhm-sidecar 就绪：管道 {pipeName}，{hardware.SensorCount} 个传感器");
         Console.Error.WriteLine($"驱动：{hardware.Driver}");
 
-        bool running = true;
-        while (running)
+        while (true)
         {
             // 每条连接都要一个新的 NamedPipeServerStream：一个实例只能服务一次连接。
+            NamedPipeServerStream server;
             try
             {
-                using NamedPipeServerStream server = new(
+                server = new NamedPipeServerStream(
                     pipeName,
                     PipeDirection.InOut,
-                    maxNumberOfServerInstances: 1,
+                    MaxConnections,
                     PipeTransmissionMode.Byte,
-                    PipeOptions.None);
+                    PipeOptions.Asynchronous);
                 server.WaitForConnection();
-                running = Serve(server, hardware);
             }
-            catch (IOException error)
+            catch (Exception error)
             {
-                // 客户端在握手/写入途中断开，或者管道被另一个进程抢走：继续等下一次连接。
-                Console.Error.WriteLine($"连接中断：{error.Message}");
+                // 客户端在握手途中断开，或者管道被另一个进程抢走：继续等下一次连接。
+                Console.Error.WriteLine($"等待连接失败：{error.Message}");
+                continue;
             }
-        }
 
-        // 退出前把全部控制权交还固件。这样即使用户直接关掉 limefan，
-        // 风扇也不会锁死在我们最后写入的值上。
-        RestoreAll(hardware);
-        return 0;
+            // 每条连接交给独立任务：accept 循环立刻回去等下一位。
+            // 这样一条"客户端没关就消失"的僵尸连接不会挡住新连接。
+            NamedPipeServerStream connection = server;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (!Serve(connection, hardware))
+                    {
+                        // 收到 shutdown。主循环此时正阻塞在 WaitForConnection 上，
+                        // 叫不醒它，所以这里把控制权交还固件之后直接退出。
+                        RestoreAll(hardware);
+                        Console.Error.WriteLine("收到 shutdown，退出");
+                        Environment.Exit(0);
+                    }
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine($"连接结束：{error.Message}");
+                }
+                finally
+                {
+                    connection.Dispose();
+                }
+            });
+        }
     }
 
     private static void RestoreAll(HardwareState hardware)

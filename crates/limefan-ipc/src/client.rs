@@ -14,20 +14,33 @@
 //! 所以 `interprocess` 在命名管道上把这两个方法实现成了 `Unsupported`。
 //! 依赖 socket 选项来做超时是不可移植的，超时必须在我们这一层实现：
 //!
-//! * 连接后把流设成**非阻塞**（两个平台都支持），
-//! * 起一个**独立读线程**持有读半边，把完整帧推进 channel，
+//! * 起一个**独立读线程**持有读半边，用**阻塞读**把完整帧推进 channel，
 //! * `call()` 用 `recv_timeout` 等响应 —— 这才是真正的超时。
 //!
 //! 好处是它同时解决了"卡住的 sidecar 会把控制环堵死"这个更严重的问题：
 //! 超时后我们**主动把连接作废**（`poisoned`），调用方下一次会重连，
 //! 而不是带着一个状态未知的连接继续发请求。
 //!
+//! # 为什么连"非阻塞读"也不做
+//!
+//! 一个自然想法是"把流设成非阻塞，这样读线程能被及时叫停"。在 Windows 上这条路
+//! 走不通，而且是**踩过两次的坑**：
+//!
+//! * 命名管道的非阻塞是 `PIPE_NOWAIT`，而 interprocess 的读写走的是 overlapped
+//!   `ReadFileEx` / `WriteFileEx`。MSDN 明确说非阻塞等待模式**不支持异步 I/O**。
+//! * 真机表现：帧头 4 字节写出去了，紧接着载荷的写入返回"0 字节"，对面读到一半的
+//!   帧然后报 `Unable to read beyond the end of the stream`。
+//!
+//! 所以 Windows 上**刻意不设非阻塞**，宁可接受下面的代价。
+//!
 //! # 关于 Drop
 //!
-//! 读线程只有在非阻塞模式下才能被及时叫停。设不上非阻塞（理论上不该发生）时，
-//! `Drop` 会**放弃 join** —— 那个线程会一直阻塞在 read 上直到 sidecar 说话或断开。
-//! 之所以可以接受：它读的是我们已经放弃的管道句柄，不会影响新连接；
-//! 而且真正导致阻塞的场景（sidecar 挂死）一旦重启 sidecar，管道关闭，线程自然退出。
+//! 读线程阻塞在 read 上，`Drop` 时无法 join 它，于是**放弃 join**：
+//! 那个线程会一直阻塞到 sidecar 说话或断开。之所以可以接受：
+//!
+//! * 它读的是我们已经放弃的管道句柄，不会影响新连接；
+//! * 真正导致它长期阻塞的场景（sidecar 挂死）一旦重启 sidecar，管道关闭，线程自然退出；
+//! * 我们只在"上一次连接已经作废"时才新建客户端，重连是低频事件。
 
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -45,9 +58,8 @@ use crate::protocol::{ErrorKind, PROTOCOL_VERSION, Request, Response, SensorDto,
 /// 但又不至于让 UI 觉得"卡住了"。
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis(2000);
 
-/// 读线程在"有请求在飞"时的轮询间隔。
+/// 若将来改成非阻塞读，读线程的轮询间隔。
 const POLL_BUSY: Duration = Duration::from_millis(1);
-/// 读线程空闲时的轮询间隔（1 Hz 的协议不需要更密）。
 const POLL_IDLE: Duration = Duration::from_millis(20);
 
 #[derive(Debug, thiserror::Error)]
@@ -114,7 +126,8 @@ pub struct SidecarClient {
     reader: Option<std::thread::JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     in_flight: Arc<AtomicU32>,
-    /// 读线程能否被及时叫停（非阻塞模式设成功）。决定 `Drop` 要不要 join。
+    /// 读线程能否被及时叫停。Windows 上恒为 `false`（不设非阻塞），
+    /// 决定 `Drop` 是 join 还是放弃 join。
     interruptible: bool,
     pipe: PipeName,
     timeout: Duration,
@@ -147,9 +160,8 @@ impl SidecarClient {
             .connect_sync()
             .map_err(|source| IpcError::Connect { pipe: pipe.to_string(), source })?;
 
-        // 非阻塞是为了让读线程能被及时叫停。设不上也**不影响超时** ——
-        // 超时来自 channel 的 recv_timeout，而不是流本身。
-        let interruptible = stream.set_nonblocking(true).is_ok();
+        // 刻意**不**设非阻塞：见模块文档。超时不依赖它。
+        let interruptible = false;
 
         let (recv_half, send_half) = stream.split();
         let (sender, responses) = channel();
@@ -321,8 +333,8 @@ impl Drop for SidecarClient {
             // 非阻塞读，线程最多在一个轮询间隔内看到 stop 标志。
             let _ = reader.join();
         }
-        // 否则放弃 join：那个线程会阻塞在 read 上直到对面说话或断开。
-        // 它读的是我们已经放弃的句柄，不影响新连接。
+        // Windows 上必然走这条路：读线程阻塞在 read 上，join 会挂死。
+        // 它读的是我们已经放弃的句柄，不影响新连接（见模块文档）。
     }
 }
 
@@ -349,7 +361,7 @@ fn read_loop(
                 return;
             }
             Ok(FrameStatus::Incomplete) => {
-                // 有请求在飞的时候反应快一点，空闲时省电。
+                // 阻塞读上不该出现；万一出现（将来改成非阻塞）就按负载调节轮询间隔。
                 let interval = if in_flight.load(Ordering::Relaxed) > 0 { POLL_BUSY } else { POLL_IDLE };
                 std::thread::sleep(interval);
             }
