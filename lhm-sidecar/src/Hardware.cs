@@ -5,9 +5,13 @@
 // 这里只有四件事：枚举传感器、读值、写占空比、交还固件。**没有任何判断** ——
 // 判断都在 Rust 侧（crates/limefan-backend-lhm），因为那边能在 Linux 上跑测试。
 
+using System.ComponentModel;
 using System.Globalization;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
 using LibreHardwareMonitor.Hardware;
+using Microsoft.Win32.SafeHandles;
 // 命名空间和类同名（LibreHardwareMonitor.PawnIo.PawnIo），必须用别名。
 using PawnIoModule = LibreHardwareMonitor.PawnIo.PawnIo;
 
@@ -108,7 +112,9 @@ internal sealed class HardwareState : IDisposable
     private static string BuildDriver()
     {
         string library = $"LibreHardwareMonitorLib {typeof(Computer).Assembly.GetName().Version} / .NET {Environment.Version}";
-        return PawnIoModule.IsInstalled ? $"{library} / PawnIO {PawnIoModule.Version}" : $"{library} / PawnIO 未安装";
+        string pawnIo = PawnIoModule.IsInstalled ? $"PawnIO {PawnIoModule.Version}" : "PawnIO 未安装";
+        string device = ProbePawnIoDevice() is null ? "设备可用" : "设备不可用";
+        return $"{library} / {pawnIo} / {device} / {(IsElevated() ? "已提权" : "未提权")}";
     }
 
     /// <summary>
@@ -123,11 +129,27 @@ internal sealed class HardwareState : IDisposable
     {
         List<string> warnings = new();
 
+        // PawnIO 的状态必须查三件事，缺一不可：
+        //   1. 进程有没有提权（设备访问需要管理员）
+        //   2. 注册表里装没装（LHM 自己就是这么判断的）
+        //   3. **驱动设备能不能打开** —— 注册表说有、设备打不开是可能的，
+        //      而 LHM 在设备打不开时是**静默**的：所有寄存器读返回 0，不报错。
+        if (!IsElevated())
+        {
+            warnings.Add(
+                "当前进程**不是**管理员：PawnIO 设备需要提权才能打开，" +
+                "所有寄存器读会静默返回 0（主板传感器全空、CPU 温度可能读成 0）。" +
+                "请用「以管理员身份运行」的终端启动 sidecar。");
+        }
         if (!PawnIoModule.IsInstalled)
         {
             warnings.Add(
                 "PawnIO 未安装：主板（Super I/O）与 CPU 的寄存器访问都不可用。" +
                 "装好 PawnIO（https://pawnio.eu）之后重启 sidecar。");
+        }
+        if (ProbePawnIoDevice() is { } deviceProblem)
+        {
+            warnings.Add(deviceProblem);
         }
 
         // 主板组：SuperIO 的传感器在 SubHardware 里，所以递归数。
@@ -155,6 +177,69 @@ internal sealed class HardwareState : IDisposable
 
         return warnings;
     }
+
+    /// <summary>当前进程是否以管理员运行。</summary>
+    private static bool IsElevated()
+    {
+        try
+        {
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch (Exception)
+        {
+            // 查不出来时不要凭空报警告。
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 直接开一次 PawnIO 的设备，把失败原因翻译出来。
+    ///
+    /// 这一步是必要的，因为 LHM 的 `PawnIo.LoadModuleFromResource` 在设备打不开时
+    /// 只是返回一个句柄为 null 的对象，之后每次 `Execute` 都静默返回全 0 ——
+    /// 上层完全看不出"驱动其实没在工作"。真机上第一次跑就是这种症状：
+    /// CPU 温度传感器在列表里、主板传感器一个都没有。
+    /// </summary>
+    /// <summary>PawnIO 的设备路径。用常量是因为插值字符串里写反斜杠很容易踩转义。</summary>
+    private const string PawnIoDevicePath = @"\\?\GLOBALROOT\Device\PawnIO";
+
+    private static string? ProbePawnIoDevice()
+    {
+        using SafeFileHandle handle = CreateFileW(
+            PawnIoDevicePath,
+            0x80000000u | 0x40000000u, // GENERIC_READ | GENERIC_WRITE
+            0x00000001u | 0x00000002u, // FILE_SHARE_READ | FILE_SHARE_WRITE
+            IntPtr.Zero,
+            3u,                        // OPEN_EXISTING
+            0x80u,                     // FILE_ATTRIBUTE_NORMAL
+            IntPtr.Zero);
+        if (!handle.IsInvalid)
+        {
+            return null;
+        }
+
+        int error = Marshal.GetLastWin32Error();
+        string reason = error switch
+        {
+            5 => "拒绝访问 —— sidecar 需要以管理员身份运行",
+            2 => "找不到设备 —— PawnIO 驱动没在运行（重装或重启 PawnIO）",
+            32 => "设备被独占占用 —— 有别的程序在用 PawnIO",
+            _ => $"Win32 错误 {error}（{new Win32Exception(error).Message}）",
+        };
+        return $"打不开 PawnIO 设备 {PawnIoDevicePath}：{reason}。" +
+               "在这种情况下所有寄存器读都会静默返回 0，主板传感器必然是空的。";
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern SafeFileHandle CreateFileW(
+        string fileName,
+        uint desiredAccess,
+        uint shareMode,
+        IntPtr securityAttributes,
+        uint creationDisposition,
+        uint flagsAndAttributes,
+        IntPtr templateFile);
 
     /// <summary>递归数一个硬件子树里我们关心的传感器。</summary>
     private static int CountInteresting(IHardware hardware)
