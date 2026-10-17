@@ -235,7 +235,25 @@ tick  曲线输入   曲线                    Fan #1        Fan #2        ...  
 记在**声明了该源的表项**上。所以当 index 0 的源寄存器说"这一路是 CPUTIN"时，
 `0x073` 会成为 index 1 的读数来源，而 index 0 自己是空的。
 
-### 3.2 ISA 总线互斥体
+### 3.2 怎么连上驱动（不需要 DLL）
+
+`PawnIOLib.dll` 只是一个薄包装：它自己也打开同一个设备对象、发同样的 IOCTL。
+走 DLL 会引入"安装程序没把它加进 PATH"这类纯粹的麻烦（本机就是这样，
+`LoadLibraryExW` 直接失败，而驱动装得好好的）。
+
+所以默认直接对设备对象说话：
+
+| 项 | 值 |
+|---|---|
+| 设备对象 | `\\?\GLOBALROOT\Device\PawnIO`（读写打开，需要管理员） |
+| 加载模块 | IOCTL `0xA1B22084`，输入 = 模块 blob |
+| 执行函数 | IOCTL `0xA1B22104`，输入 = 32 字节函数名 + `u64` 小端参数 |
+| 输出 | `DeviceIoControl` 写回的字节数 ÷ 8 = 写进了几个 `u64` |
+
+`PawnIOLib.dll` 仍然作为后备（搜索顺序：环境变量 → 程序同目录 →
+`%ProgramFiles%\PawnIO\` → 按名字走 PATH），出错时会把**试过的每个位置**列出来。
+
+### 3.3 ISA 总线互斥体
 
 `LpcIO` 的每个 ioctl 文档都写着：调用前应当持有
 `\BaseNamedObjects\Access_ISABUS.HTP.Method`。这是 Super I/O 配置寄存器访问的

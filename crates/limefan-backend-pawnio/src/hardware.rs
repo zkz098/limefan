@@ -163,22 +163,46 @@ impl Hardware for PawnioHardware {
         if self.inner.is_some() {
             return Ok(());
         }
-        // 1) 加载驱动库
-        let api = match LibloadingApi::load(None) {
-            Ok(api) => api,
-            Err(error) => {
-                let text = error.to_string();
-                self.failure = Some(text.clone());
-                self.warnings.push(text.clone());
-                return Err(HwError::Backend(text));
+
+        // 1) 优先**直接对设备对象说话**：不需要 PawnIOLib.dll，也就没有
+        //    "DLL 不在 PATH 里"这一类问题（真机上第一次跑就是这样失败的）。
+        let api: Box<dyn PawnIoApi> = match crate::pawnio::device_ioctl::DeviceApi::open() {
+            Ok(api) => {
+                self.library = Some(api.path().to_string());
+                self.warnings.push(format!("直接打开设备对象：{}", api.path()));
+                Box::new(api)
+            }
+            Err(device_error) => {
+                // 设备打不开：可能是没提权、也可能驱动没装。退回 DLL 再试一次
+                // （DLL 自己也是开同一个设备，但它能给出更具体的错误）。
+                match LibloadingApi::load(None) {
+                    Ok(api) => {
+                        self.library = Some(api.path().to_string());
+                        self.warnings.push(format!(
+                            "打开设备对象失败（{device_error}），改用 PawnIOLib.dll：{}",
+                            api.path()
+                        ));
+                        Box::new(api)
+                    }
+                    Err(library_error) => {
+                        // 两条路都不通：把**两个**原因都留下 —— 只说一个会误导
+                        // （例如"找不到 DLL"其实是因为没提权打开设备）。
+                        let text = format!(
+                            "打不开 PawnIO 设备（{}）：{device_error}；\
+                             也加载不了 {}：{library_error}",
+                            crate::pawnio::device_ioctl::DEVICE_PATH,
+                            crate::pawnio::ffi::DEFAULT_LIBRARY
+                        );
+                        self.failure = Some(text.clone());
+                        self.warnings.push(text.clone());
+                        return Err(HwError::Backend(text));
+                    }
+                }
             }
         };
-        self.library = Some(api.path().to_string());
-        let version = api.version().unwrap_or(0);
-        self.warnings.push(format!("PawnIO {}（{}）", format_version(version), api.path()));
 
-        // 2) 打开设备 + 加载 LpcIO 模块
-        let device = match PawnIoDevice::open(Box::new(api)) {
+        // 2) 打开执行器并加载 LpcIO 模块
+        let device = match PawnIoDevice::open(api) {
             Ok(device) => device,
             Err(error) => {
                 let text = error.to_string();
@@ -187,6 +211,10 @@ impl Hardware for PawnioHardware {
                 return Err(HwError::Backend(text));
             }
         };
+        let version = device.version().unwrap_or((0, 0, 0));
+        if version != (0, 0, 0) {
+            self.warnings.push(format!("PawnIO {}.{}.{}", version.0, version.1, version.2));
+        }
         let bus = match PawnIoBus::open(device) {
             Ok(bus) => bus,
             Err(error) => {
@@ -202,10 +230,8 @@ impl Hardware for PawnioHardware {
             Some((_, sink)) => Box::new(crate::bus::fixture::Recorder::with_sink(bus, Arc::clone(sink))),
             None => Box::new(bus),
         };
-        let result = Nct67xx::probe(bus);
-        match result {
-            Ok(driver) => {
-                let mut driver = driver;
+        match Nct67xx::probe(bus) {
+            Ok(mut driver) => {
                 // 枚举传感器之前必须先把"哪一路温度是活的"确定下来
                 driver.open()?;
                 self.warnings.extend(driver.warnings().iter().cloned());

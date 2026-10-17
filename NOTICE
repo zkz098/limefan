@@ -19,10 +19,12 @@ device IO control interface.  Choosing GPL-3.0-or-later keeps limefan
 license-compatible with PawnIO while remaining compatible with the rest of
 our dependency set.
 
-limefan does NOT bundle or redistribute PawnIO.  It dynamically loads the
-system-installed PawnIOLib.dll and issues IOCTLs through it.  Users install
-PawnIO themselves; the installer may offer to run the official PawnIO
-installer after asking for explicit consent.
+limefan does NOT bundle or redistribute PawnIO.  It opens the driver's device
+object (`\\?\GLOBALROOT\Device\PawnIO`) and issues the driver's own IOCTLs
+directly, so it does not even need PawnIOLib.dll to be installed or on PATH.
+(PawnIOLib.dll is only used as a fallback if the device cannot be opened.)
+Users install PawnIO themselves; our installer may offer to run the official
+PawnIO installer after asking for explicit consent.
 
 
 3. Third-party components

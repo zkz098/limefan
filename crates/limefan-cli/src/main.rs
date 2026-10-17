@@ -887,9 +887,12 @@ fn hardware(
                     }
                     println!();
                     println!("常见原因：");
-                    println!("  · PawnIO 没安装 —— 装完之后重启终端（PATH 要更新）");
-                    println!("  · 没以管理员身份运行 —— 打开设备需要管理员权限");
+                    println!("  · 没以管理员身份运行 —— 打开 PawnIO 设备需要管理员权限");
+                    println!("  · PawnIO 驱动没安装 —— 从 https://pawnio.eu 装（装完要重开终端）");
+                    println!("  · 设备被别的程序独占 —— 关掉 HWiNFO / AIDA64 之类的再试");
                     println!("  · 芯片不支持 —— 用 `limefan hardware list` 看 LHM 认出了什么");
+                    println!();
+                    println!("上面「打开失败」那一条里写清了试过哪些路径 —— 把它一起发出来。");
                     return Err("PawnIO 后端不可用".into());
                 }
             }
@@ -899,6 +902,7 @@ fn hardware(
             let Some(driver) = hardware.driver() else {
                 return Err("打开成功但没有驱动实例（不该发生）".into());
             };
+            println!("  连接方式：{}", hardware.library_path().unwrap_or("（未知）"));
             println!();
             println!("{}", driver.report());
 

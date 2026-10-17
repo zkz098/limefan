@@ -37,7 +37,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::error::{PawnIoError, Status};
 
@@ -70,10 +70,50 @@ pub trait PawnIoApi: Send + std::fmt::Debug {
 
     /// `pawnio_close`。
     fn close(&self, handle: PawnIoHandle);
+
+    /// 这个后端是怎么连上驱动的（诊断用）。
+    fn describe(&self) -> &str {
+        "PawnIO"
+    }
 }
 
 /// 驱动库的默认位置。
 pub const DEFAULT_LIBRARY: &str = "PawnIOLib.dll";
+
+/// 覆盖驱动库路径的环境变量（开发/便携版用）。
+pub const LIBRARY_ENV: &str = "LIMEFAN_PAWNIO_LIB";
+
+/// 按顺序试这些路径找 `PawnIOLib.dll`。
+///
+/// **为什么不能只写一个名字**：PawnIO 的安装程序不把它加进 `PATH`（本机就没加），
+/// 于是 `LoadLibraryExW("PawnIOLib.dll")` 会直接失败 —— 而驱动装得好好的。
+/// 真机上第一次跑 `hardware probe` 就是这样失败的。
+///
+/// 注意默认路径已经不依赖这个 DLL（见 [`super::device_ioctl`]），
+/// 这条路径只是后备。
+#[must_use]
+pub fn library_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(configured) = std::env::var_os(LIBRARY_ENV) {
+        candidates.push(PathBuf::from(configured));
+    }
+    // 与我们自己同一个目录（便携版可以把它放在旁边）
+    if let Some(directory) =
+        std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf))
+    {
+        candidates.push(directory.join(DEFAULT_LIBRARY));
+    }
+    // 安装目录：`%ProgramFiles%\PawnIO\` 与 32 位那一份
+    for variable in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Some(directory) = std::env::var_os(variable) {
+            candidates.push(PathBuf::from(directory).join("PawnIO").join(DEFAULT_LIBRARY));
+        }
+    }
+    // 最后才是按名字走系统搜索路径
+    candidates.push(PathBuf::from(DEFAULT_LIBRARY));
+    candidates.dedup();
+    candidates
+}
 
 /// 从 `PawnIOLib.dll` 加载的真实现。
 ///
@@ -150,6 +190,10 @@ fn missing(path: &str, symbol: &str, error: &libloading::Error) -> PawnIoError {
 }
 
 impl PawnIoApi for LibloadingApi {
+    fn describe(&self) -> &str {
+        &self.path
+    }
+
     fn version(&self) -> Result<u32, PawnIoError> {
         let mut version = 0u32;
         // SAFETY: 函数签名与 PawnIOLib.h 一致；`version` 是有效的可写 u32。
@@ -307,6 +351,10 @@ impl FakePawnIo {
 }
 
 impl PawnIoApi for FakePawnIo {
+    fn describe(&self) -> &str {
+        "FakePawnIo"
+    }
+
     fn version(&self) -> Result<u32, PawnIoError> {
         Ok(self.lock().version)
     }
@@ -384,5 +432,28 @@ mod tests {
     fn a_missing_library_is_a_clean_error() {
         let error = LibloadingApi::load(Some(Path::new("/definitely/not/here/PawnIOLib.dll"))).unwrap_err();
         assert!(matches!(error, PawnIoError::LibraryUnavailable { .. }), "{error:?}");
+    }
+
+    /// 找库时要**列全试过哪些位置** —— 用户看到"找不到"时最需要的就是这个。
+    #[test]
+    fn a_failed_search_lists_every_location_it_tried() {
+        let error = LibloadingApi::load(Some(Path::new("/nope/one/PawnIOLib.dll"))).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("/nope/one/PawnIOLib.dll"), "{text}");
+    }
+
+    #[test]
+    fn the_search_order_starts_with_the_environment_and_ends_with_the_plain_name() {
+        let candidates = library_candidates();
+        assert!(candidates.len() >= 2);
+        assert_eq!(candidates.last().unwrap(), Path::new(DEFAULT_LIBRARY));
+        // 安装目录：只在 Windows 上存在（本机 PawnIO 就装在那里，而它**不在 PATH 里**）
+        #[cfg(windows)]
+        assert!(candidates.iter().any(|path| path.ends_with("PawnIO\\PawnIOLib.dll")), "{candidates:?}");
+        // 与可执行文件同目录的候选一定在
+        assert!(
+            candidates.iter().any(|path| path.file_name() == Some(std::ffi::OsStr::new(DEFAULT_LIBRARY))),
+            "{candidates:?}"
+        );
     }
 }

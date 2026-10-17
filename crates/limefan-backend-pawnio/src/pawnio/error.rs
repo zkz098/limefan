@@ -33,6 +33,24 @@ impl Status {
     /// Win32 `ERROR_NOT_FOUND`：设备对象不存在（驱动在但设备没起来）。
     pub const WIN32_NOT_FOUND: i32 = 0x8007_0490u32 as i32;
 
+    // ---- 裸 Win32 码（`DeviceIoControl` 失败时 `GetLastError` 给的就是这些，
+    //      而 `PawnIOLib.dll` 给的是 HRESULT_FROM_WIN32 包装过的版本。
+    //      两套都要认，否则同一个问题在两条路径上会得到不同的分类。）----
+    /// `ERROR_ACCESS_DENIED`。
+    pub const ERROR_ACCESS_DENIED: i32 = 5;
+    /// `ERROR_DEVICE_NOT_READY`。
+    pub const ERROR_DEVICE_NOT_READY: i32 = 21;
+    /// `ERROR_FILE_NOT_FOUND`。
+    pub const ERROR_FILE_NOT_FOUND: i32 = 2;
+    /// `ERROR_PATH_NOT_FOUND`。
+    pub const ERROR_PATH_NOT_FOUND: i32 = 3;
+    /// `ERROR_INVALID_PARAMETER`。
+    pub const ERROR_INVALID_PARAMETER: i32 = 87;
+    /// `ERROR_NOT_SUPPORTED`。
+    pub const ERROR_NOT_SUPPORTED: i32 = 50;
+    /// `ERROR_SHARING_VIOLATION`。
+    pub const ERROR_SHARING_VIOLATION: i32 = 32;
+
     /// 成功吗？
     #[must_use]
     pub const fn is_success(status: i32) -> bool {
@@ -52,6 +70,13 @@ impl Status {
             Self::WIN32_ACCESS_DENIED => "拒绝访问：需要以管理员身份运行",
             Self::WIN32_FILE_NOT_FOUND => "找不到驱动文件：PawnIO 没有安装",
             Self::WIN32_NOT_FOUND => "设备对象不存在：PawnIO 驱动在但设备没起来",
+            Self::ERROR_ACCESS_DENIED => "拒绝访问：需要以管理员身份运行",
+            Self::ERROR_DEVICE_NOT_READY => "设备没就绪",
+            Self::ERROR_FILE_NOT_FOUND => "找不到设备或文件",
+            Self::ERROR_PATH_NOT_FOUND => "找不到设备路径：PawnIO 驱动没有安装",
+            Self::ERROR_INVALID_PARAMETER => "参数不合法",
+            Self::ERROR_NOT_SUPPORTED => "驱动不支持这个操作",
+            Self::ERROR_SHARING_VIOLATION => "设备被别的程序独占（关掉 HWiNFO 之类的再试）",
             _ => return format!("未知状态 0x{status:08X}"),
         };
         format!("{known}（0x{status:08X}）")
@@ -106,12 +131,19 @@ impl PawnIoError {
         let detail = Status::describe(status);
         let detail = if context.is_empty() { detail } else { format!("{context}：{detail}") };
         match status {
-            Status::DEVICE_NOT_READY => Self::NotReady(detail),
-            Status::ACCESS_DENIED | Status::WIN32_ACCESS_DENIED => Self::AccessDenied(detail),
-            Status::INVALID_PARAMETER => Self::InvalidParameter(detail),
-            Status::WIN32_FILE_NOT_FOUND | Status::WIN32_NOT_FOUND => {
-                Self::LibraryUnavailable { path: super::ffi::DEFAULT_LIBRARY.to_string(), message: detail }
-            }
+            Status::DEVICE_NOT_READY | Status::ERROR_DEVICE_NOT_READY => Self::NotReady(detail),
+            Status::ACCESS_DENIED
+            | Status::WIN32_ACCESS_DENIED
+            | Status::ERROR_ACCESS_DENIED
+            | Status::ERROR_SHARING_VIOLATION => Self::AccessDenied(detail),
+            Status::INVALID_PARAMETER | Status::ERROR_INVALID_PARAMETER => Self::InvalidParameter(detail),
+            Status::WIN32_FILE_NOT_FOUND
+            | Status::WIN32_NOT_FOUND
+            | Status::ERROR_FILE_NOT_FOUND
+            | Status::ERROR_PATH_NOT_FOUND => Self::LibraryUnavailable {
+                path: super::device_ioctl::DEVICE_PATH.to_string(),
+                message: detail,
+            },
             _ => Self::Driver(detail),
         }
     }
@@ -148,12 +180,10 @@ impl std::fmt::Debug for PawnIoDevice {
 
 impl PawnIoDevice {
     /// 打开设备。
+    ///
+    /// **不校验版本号**：直接对设备对象说话时没有版本这一说（那是 DLL 的接口），
+    /// 而 `open` 本身成功就已经说明设备可用。版本只用于日志。
     pub fn open(api: Box<dyn super::ffi::PawnIoApi>) -> Result<Self, PawnIoError> {
-        // 先问版本：这一步能让"没装驱动"在最早的时刻以最清楚的方式失败。
-        let version = api.version()?;
-        if version == 0 {
-            return Err(PawnIoError::Device("pawnio_version 返回 0".into()));
-        }
         let handle = api.open().map_err(|error| match error {
             PawnIoError::AccessDenied(detail) => PawnIoError::Device(detail),
             other => other,
@@ -162,9 +192,17 @@ impl PawnIoDevice {
     }
 
     /// 驱动版本，`(major, minor, patch)`。
+    ///
+    /// `(0, 0, 0)` 表示"这个后端不提供版本号"（直接对设备对象说话时就是这样）。
     pub fn version(&self) -> Result<(u32, u32, u32), PawnIoError> {
         let raw = self.api.version()?;
         Ok(((raw >> 16) & 0xFF, (raw >> 8) & 0xFF, raw & 0xFF))
+    }
+
+    /// 后端自述（设备对象 / DLL 路径），诊断用。
+    #[must_use]
+    pub fn describe(&self) -> &str {
+        self.api.describe()
     }
 
     /// 加载一个模块。同一个设备上可以连续加载多个模块吗？**不行** ——
@@ -251,6 +289,25 @@ mod tests {
             PawnIoError::from_status(Status::WIN32_FILE_NOT_FOUND, ""),
             PawnIoError::LibraryUnavailable { .. }
         ));
+    }
+
+    /// 同一种问题在两条路径上（DLL 的 HRESULT vs 设备的裸 Win32 码）
+    /// 必须归到同一类，否则"没提权"在一条路径上是 AccessDenied、
+    /// 在另一条上是 Driver，上层没法统一处理。
+    #[test]
+    fn the_same_problem_maps_to_the_same_kind_on_both_paths() {
+        for (hresult, plain) in [
+            (Status::WIN32_ACCESS_DENIED, Status::ERROR_ACCESS_DENIED),
+            (Status::WIN32_FILE_NOT_FOUND, Status::ERROR_FILE_NOT_FOUND),
+        ] {
+            let from_dll = PawnIoError::from_status(hresult, "测试");
+            let from_device = PawnIoError::from_status(plain, "测试");
+            assert_eq!(
+                std::mem::discriminant(&from_dll),
+                std::mem::discriminant(&from_device),
+                "{from_dll:?} 与 {from_device:?} 应当同类"
+            );
+        }
     }
 
     #[test]

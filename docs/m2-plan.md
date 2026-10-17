@@ -392,6 +392,14 @@ pub enum BackendChoice { Auto, Lhm, Pawnio }
 > 4. **量化刻意截断而不是四舍五入**：真机驱动用 `(byte)(value * 2.55f)`，
 >    而 B2 的验收是"与 LHM 写入一致"。四舍五入会在 70% 这种值上差 1 个 LSB。
 >
+> 5. **不经过 `PawnIOLib.dll`。** 真机上第一次跑 `hardware probe` 报
+>    `LoadLibraryExW failed` —— PawnIO 装着呢，但安装程序**没把它加进 PATH**。
+>    查真机驱动后发现它压根不用那个 DLL：直接 `CreateFile` 打开
+>    `\\?\GLOBALROOT\Device\PawnIO`、自己发 IOCTL（`0xA1B22084` 加载模块、
+>    `0xA1B22104` 执行函数）。于是默认改走设备对象：**少一个会找不到的东西**，
+>    也少一层版本耦合。DLL 只作后备，并且搜索路径补上了
+>    `%ProgramFiles%\PawnIO\`。
+>
 > 另外 b4 只做完 **NCT6701D**（本机那颗）的寄存器表。其余 NCT67xx 只做了
 > **识别** —— 认出 NCT6798D 时会明确告诉用户去用 `--backend lhm`，
 > 而不是给一个空后端。填那些表是 b5 的事（每颗都需要真机录一份 fixture）。
