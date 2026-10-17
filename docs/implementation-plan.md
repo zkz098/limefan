@@ -499,10 +499,15 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 * [x] CLI：`hardware list|snapshot|watch|set|restore|report|doctor`，
       以及 `sim --backend lhm [--apply]`
 * [x] CI：`sidecar` job（`dotnet build` 在 Linux 上编译 C# —— 不能跑，但能挡住笔误）
+* [x] **`CalibrationScanner`**：自动校准状态机（纯状态机，无硬件可单测）
+* [x] `hardware adopt`：按本机真实硬件生成配置模板（省掉手工抄 id）
+* [x] CLI `calibrate`：驱动扫描 + 打印结果 + `--save` 写回配置；`--backend fake` 可无硬件演练
+* [x] Windows 交叉构建：`cargo xwin build --target x86_64-pc-windows-msvc`（静态 CRT，无依赖）
+      与 `dotnet publish -p:PublishSingleFile=true`（单文件 sidecar）
 * [ ] `limefan-sensors`：硬盘温度（走 sidecar 的 `--storage`，独立 crate 暂不需要）
-* [ ] `CalibrationScanner`：自动校准状态机 + HIL 录制/回放夹具
+* [ ] HIL 录制/回放夹具（把真机的一次扫描录成 fixture，之后在 CI 里回放）
 * **验收**：`profile init → hardware doctor → sim --backend lhm → sim --apply` 全流程通过；
-  **真机验收（≥2 台主板）待补**
+  **真机验收（≥2 台主板）进行中**
 
 **这一轮特意做的两件安全设计**
 
@@ -679,6 +684,7 @@ docs/rust-slint-feasibility.md    技术选型论证
 tools/decompile-fancontrol.sh     反编译分析脚本（仅用于行为规格研究）
 
 crates/limefan-core/              领域层
+  scanner.rs     CalibrationScanner + ValueStability（自动校准状态机）
   tick.rs        Ticker（tick 计数器，ResponseTime 语义）
   trend.rs       滑动窗口最小二乘回归 → Trend
   hysteresis.rs  上/下独立迟滞 + 响应时间
@@ -783,9 +789,28 @@ sim --backend lhm（空跑）                             硬件占空比不变
 sim --backend lhm --apply                             写入生效；退出后控制权已交还固件
 ```
 
+### 自动校准状态机（`limefan-core/src/scanner.rs`）
+
+刻意做成**纯状态机**：自己不碰硬件、不睡觉、不看时钟，调用方每 tick 喂一次当前转速，
+拿到一个动作再执行。收益很实在 —— 12 个降速台阶、稳定性判定、高原处理、启动点搜索、
+各种超时（含"风扇卡住不转"这种真机上极难复现的路径）全都能在没有风扇的机器上跑完。
+
+```
+CalibrationScanner::start(options) -> (state_machine, 第一个动作 Set{100})
+每 tick：step(CalibrationInput { rpm, cancelled }) -> Wait | Set{percent} | Done | Aborted
+```
+
+* 稳定性判据是**窗口内最小二乘斜率≈0 且连续 N 次**，而不是"相邻两点差很小" ——
+  风扇转速有几十 RPM 的噪声，差分会被噪声淹没；
+* 记录规则写得更明确：转速不高于上一点就记录；高出不到 2.5% 当作"高原"沿用上一点
+  （降了占空比转速反而涨一点几乎一定是噪声）；高出更多就**跳过并警告**，
+  不让反常读数污染 `% → RPM` 换算；
+* 中止原因区分"读不到转速"（传感器/配对问题）与"读到 0"（风扇真的不转）——
+  这两种情况用户要做的事完全不同。
+
 ### M2 —— 下一步
 
-1. **真机验收**：Nuvoton 与 ITE 各一台主板，跑完 `hardware doctor` + `sim --apply`；
-2. 从真实硬件生成配置模板（取代"示例硬件"模板），让 `profile init` 一步到位；
-3. `CalibrationScanner` 自动校准状态机（纯状态机，可无硬件单测）+ HIL 录制/回放；
-4. 纯 Rust PawnIO 后端（`limefan-backend-pawnio`），与 LHM 后端按芯片逐步切换。
+1. **真机验收**：Nuvoton（进行中）与 ITE 各一台主板；
+2. HIL 录制/回放夹具：把真机的一次扫描录成 fixture，之后在 CI 里回放；
+3. 纯 Rust PawnIO 后端（`limefan-backend-pawnio`），与 LHM 后端按芯片逐步切换；
+4. `limefan-service`：把 sidecar 的生命周期交给服务管理（现在由 CLI 拉起）。

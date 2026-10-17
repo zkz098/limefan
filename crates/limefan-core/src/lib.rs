@@ -22,6 +22,7 @@ pub mod control;
 pub mod curve;
 pub mod custom;
 pub mod hysteresis;
+pub mod scanner;
 pub mod tick;
 pub mod trend;
 
@@ -33,6 +34,10 @@ pub use curve::{
 };
 pub use custom::{CustomSensor, CustomSensorConfig};
 pub use hysteresis::{Hysteresis, HysteresisConfig};
+pub use scanner::{
+    CalibrationAbort, CalibrationAction, CalibrationInput, CalibrationOutcome, CalibrationPhase,
+    CalibrationProgress, CalibrationScanner, ScannerOptions, ValueStability,
+};
 pub use tick::Ticker;
 pub use trend::{LinearRegressionTrend, Trend};
 

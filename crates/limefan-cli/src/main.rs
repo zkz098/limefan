@@ -29,10 +29,11 @@ use limefan_backend_lhm::{
     LhmHardware, SidecarProcess, connect_existing, discover_executable, missing_executable_hint,
 };
 use limefan_config::{LimefanConfig, ProfileStore};
-use limefan_core::{SensorId, Severity};
-use limefan_engine::{
-    DryRunHardware, Engine, Hardware as _, MockHardware, demo_config, hardware::inventory_of,
+use limefan_core::{
+    CalibrationAction, CalibrationInput, CalibrationOutcome, CalibrationScanner, ScannerOptions, SensorId,
+    Severity,
 };
+use limefan_engine::{DryRunHardware, Engine, Hardware, MockHardware, demo_config, hardware::inventory_of};
 use limefan_ipc::{DEFAULT_LHM_PIPE, PipeName};
 
 #[derive(Debug, Parser)]
@@ -104,6 +105,37 @@ enum Command {
         #[command(subcommand)]
         command: HardwareCommand,
     },
+    /// 自动校准：扫出风扇的 %↔RPM 对应关系与启动/停止点。
+    ///
+    /// 这会**真的把风扇转起来**（含满速），所以默认要加 --yes 才动手。
+    Calibrate {
+        /// 要校准的控制点 id；省略时用 `--all`。
+        id: Option<String>,
+        /// 校准配置里全部启用了的控制点（逐个进行）。
+        #[arg(long)]
+        all: bool,
+        /// 确认真的开始校准。
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// 更快的扫描（稳定性判定更松、每级等得更短）。
+        #[arg(long)]
+        fast: bool,
+        /// 把结果写回配置档。
+        #[arg(long)]
+        save: bool,
+        /// 写回哪个配置档；省略则用当前配置档。
+        #[arg(long, short = 'p', value_name = "NAME")]
+        profile: Option<String>,
+        /// 用哪个硬件后端。
+        #[arg(long, default_value = "lhm")]
+        backend: Backend,
+        /// 每级之间的间隔（毫秒）。默认 1000（与引擎的 tick 一致）。
+        #[arg(long, default_value_t = 1000)]
+        interval_ms: u64,
+        /// 只在阶段切换时打印进度。
+        #[arg(long)]
+        quiet: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -174,6 +206,21 @@ enum HardwareCommand {
     },
     /// 拉取 sidecar 的完整硬件报告。
     Report,
+    /// 按本机真实硬件生成一份配置模板（并设为当前配置档）。
+    ///
+    /// 省掉手工抄 id：温度源按"CPU 优先、主板次之"自动挑，控制点全部绑到
+    /// `Case`（CPU 与主板的较大者）。生成后请按实际接线调整。
+    Adopt {
+        /// 配置档名字。
+        #[arg(long, short = 'n', default_value = limefan_config::DEFAULT_PROFILE)]
+        name: String,
+        /// 已存在时覆盖它。
+        #[arg(long)]
+        force: bool,
+        /// 只打印将要生成的配置，不写文件。
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// 诊断：连得上吗？我的配置在这台机器上能用吗？
     Doctor {
         #[command(flatten)]
@@ -249,6 +296,11 @@ fn run(cli: Cli) -> AnyResult {
         Command::Sim { source, backend, apply, ticks, script, loops, format } => {
             sim(&sidecar, &store, &source, backend, apply, ticks, script.as_deref(), loops, format)
         }
+        Command::Calibrate { id, all, yes, fast, save, profile, backend, interval_ms, quiet } => calibrate(
+            &sidecar,
+            &store,
+            CalibrateRequest { id, all, yes, fast, save, profile, backend, interval_ms, quiet },
+        ),
     }
 }
 
@@ -552,6 +604,33 @@ fn hardware(settings: &SidecarSettings, store: &ProfileStore, command: HardwareC
             println!("{}", session.hardware.fetch_report()?);
             Ok(())
         }
+        HardwareCommand::Adopt { name, force, dry_run } => {
+            let session = open_session(settings)?;
+            let config = adopt_config(&session.hardware);
+            if dry_run {
+                print!("{}", limefan_config::to_toml_string(&config)?);
+                return Ok(());
+            }
+            let path = store.profile_path(&name)?;
+            if path.exists() && !force {
+                return Err(format!(
+                    "{} 已存在；加 --force 覆盖它（当前内容会丢），或换 --name",
+                    path.display()
+                )
+                .into());
+            }
+            store.save(&name, &config)?;
+            store.set_current(Some(&name))?;
+            println!("已按本机硬件生成配置：{}", path.display());
+            println!(
+                "{} 条曲线、{} 个控制点（全部绑到 `Case`，请按实际接线调整）",
+                config.curves.len(),
+                config.controls.len()
+            );
+            println!();
+            println!("下一步：`limefan hardware doctor` 检查，然后 `limefan sim --backend lhm` 空跑。");
+            Ok(())
+        }
         HardwareCommand::Doctor { source } => doctor(settings, store, &source),
     }
 }
@@ -678,6 +757,386 @@ fn format_reading(value: Option<f32>, format: &str) -> String {
             format!("{value:.digits$} {unit}")
         }
         _ => "读不到".to_string(),
+    }
+}
+
+// ---------------------------------------------------------------- adopt
+
+/// 按本机硬件生成一份"能跑起来"的配置。
+///
+/// 目标不是生成一份完美的配置，而是**把用户从抄 id 里解放出来**：
+/// 挑一个 CPU 温度源、一个主板温度源，全部控制点绑到两者的较大者。
+/// 用户随后只需要按实际接线调曲线。
+fn adopt_config(hardware: &LhmHardware) -> LimefanConfig {
+    let sensors = hardware.sensors();
+    let controls = hardware.controls();
+
+    let mut curves = Vec::new();
+    let mut referenced = Vec::new();
+
+    if let Some(cpu) = pick_temperature(&sensors, TemperatureRole::Cpu) {
+        curves.push(limefan_config::CurveEntry {
+            name: "CPU".into(),
+            mode: limefan_core::CommandMode::Percent,
+            config: limefan_core::CurveConfig::Graph(limefan_core::GraphConfig {
+                points: vec![
+                    limefan_core::CurvePoint::new(40.0, 20.0),
+                    limefan_core::CurvePoint::new(60.0, 45.0),
+                    limefan_core::CurvePoint::new(70.0, 70.0),
+                    limefan_core::CurvePoint::new(85.0, 100.0),
+                ],
+                temperature_source: cpu.id.clone(),
+                hysteresis: limefan_core::HysteresisConfig::default(),
+            }),
+        });
+        referenced.push("CPU".to_string());
+    }
+    if let Some(board) = pick_temperature(&sensors, TemperatureRole::Board) {
+        curves.push(limefan_config::CurveEntry {
+            name: "Board".into(),
+            mode: limefan_core::CommandMode::Percent,
+            config: limefan_core::CurveConfig::Linear(limefan_core::LinearConfig {
+                min_temp: 35.0,
+                max_temp: 65.0,
+                min_speed: 30.0,
+                max_speed: 80.0,
+                temperature_source: board.id.clone(),
+                hysteresis: limefan_core::HysteresisConfig::default(),
+            }),
+        });
+        referenced.push("Board".to_string());
+    }
+
+    let default_curve = match referenced.len() {
+        0 => None,
+        1 => Some(referenced[0].clone()),
+        _ => {
+            curves.push(limefan_config::CurveEntry {
+                name: "Case".into(),
+                mode: limefan_core::CommandMode::Percent,
+                config: limefan_core::CurveConfig::Mix(limefan_core::MixConfig {
+                    function: limefan_core::MixFunction::Max,
+                    curves: referenced.clone(),
+                }),
+            });
+            Some("Case".to_string())
+        }
+    };
+
+    let configs = controls
+        .iter()
+        .map(|control| limefan_core::ControlConfig {
+            id: control.id.clone(),
+            name: control.name.clone(),
+            enabled: default_curve.is_some(),
+            curve: default_curve.clone(),
+            paired_rpm: control.paired_rpm.clone(),
+            ..Default::default()
+        })
+        .collect();
+
+    LimefanConfig { curves, controls: configs, ..Default::default() }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TemperatureRole {
+    Cpu,
+    Board,
+}
+
+/// 从一堆温度源里挑一个最像"CPU"或"主板"的。
+///
+/// 打分而不是硬编码 id，因为 LHM 的命名在不同平台上不一样
+/// （`/amdcpu/0/temperature/2`、`/intelcpu/0/temperature/0`、
+/// 主板是 `/lpc/nct6687d/temperature/0` 或 `/lpc/it8688e/temperature/1`……）。
+fn pick_temperature(
+    sensors: &[limefan_engine::SensorInfo],
+    role: TemperatureRole,
+) -> Option<&limefan_engine::SensorInfo> {
+    let score = |sensor: &limefan_engine::SensorInfo| -> i32 {
+        let id = sensor.id.to_ascii_lowercase();
+        let name = sensor.name.to_ascii_lowercase();
+        // GPU 温度两种角色都不要。这一条必须放在加分之前算清楚：
+        // "GPU Core" 里的 "core" 会被 CPU 规则当成核心温度加分。
+        let mut score = if id.contains("gpu") || name.contains("gpu") { -50 } else { 0 };
+        match role {
+            TemperatureRole::Cpu => {
+                if id.starts_with("/amdcpu/") || id.starts_with("/intelcpu/") {
+                    score += 100;
+                }
+                if name.contains("package") {
+                    score += 30;
+                }
+                if name.contains("tctl") || name.contains("tdie") {
+                    score += 25;
+                }
+                if name.contains("core") {
+                    score += 15;
+                }
+                if id.contains("temperature/0") {
+                    score += 5;
+                }
+            }
+            TemperatureRole::Board => {
+                if id.starts_with("/lpc/") {
+                    score += 100;
+                }
+                if name.contains("system") || name.contains("motherboard") {
+                    score += 30;
+                }
+                if name.contains("chipset") {
+                    score += 20;
+                }
+            }
+        }
+        score
+    };
+
+    sensors
+        .iter()
+        .filter(|sensor| sensor.kind == limefan_core::SensorKind::Temperature)
+        .max_by_key(|sensor| score(sensor))
+        .filter(|sensor| score(sensor) > 0)
+}
+
+// ------------------------------------------------------------------ calibrate
+
+#[derive(Debug)]
+struct CalibrateRequest {
+    id: Option<String>,
+    all: bool,
+    yes: bool,
+    fast: bool,
+    save: bool,
+    profile: Option<String>,
+    backend: Backend,
+    interval_ms: u64,
+    quiet: bool,
+}
+
+/// 校准需要写 PWM 且会把风扇拉到满速，所以单独走一条路径，不经过引擎。
+fn calibrate(settings: &SidecarSettings, store: &ProfileStore, request: CalibrateRequest) -> AnyResult {
+    if !request.yes {
+        println!("校准会真的驱动风扇，包括短时间拉到满速。");
+        println!("期间请勿让机器处于高负载（满速是为了量出上限，但低占空比阶段散热会变弱）。");
+        println!();
+        println!("将要校准的控制点：");
+        println!("  {}", request.id.as_deref().unwrap_or("（用 --all：配置里全部启用的控制点）"));
+        println!();
+        println!("确认无误后加 --yes。");
+        return Ok(());
+    }
+    if request.id.is_none() && !request.all {
+        return Err("要么给一个控制点 id，要么加 --all".into());
+    }
+    if request.all && request.id.is_some() {
+        return Err("--all 与具体 id 只能选一个".into());
+    }
+
+    let resolved = resolve(store, &ConfigSource { path: None, profile: request.profile.clone() })?;
+    let targets = pick_targets(&resolved.config, &request)?;
+    if targets.is_empty() {
+        return Err("没有可校准的控制点（需要已启用、且配对转速传感器存在）".into());
+    }
+
+    let options = if request.fast { ScannerOptions::fast() } else { ScannerOptions::default() };
+    let interval = Duration::from_millis(request.interval_ms.max(50));
+    if request.interval_ms < 1000 {
+        println!("⚠ 间隔 {} ms 小于 1000 ms：扫描更快，但风扇转速可能还没稳定下来，", request.interval_ms);
+        println!("  扫出来的表只适合验证链路是否通，不适合长期使用（也别 --save）。");
+    }
+    if request.fast {
+        println!("⚠ --fast：稳定性判定更松、每级等得更短，同样只建议用来先跑通链路。");
+    }
+
+    let (process, mut hardware) = open_calibration_hardware(settings, request.backend, &resolved.config)?;
+    let _process_guard = process;
+    // 先枚举一次，拿到每个控制点配对的转速传感器 id。
+    let paired: BTreeMap<String, String> = hardware
+        .controls()
+        .into_iter()
+        .filter_map(|control| control.paired_rpm.map(|rpm| (control.id, rpm)))
+        .collect();
+
+    let mut results: Vec<(String, CalibrationOutcome)> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for (control_id, label) in &targets {
+        let Some(rpm_id) = paired.get(control_id) else {
+            failures.push(format!("{control_id} 没有配对的转速传感器，无法校准"));
+            continue;
+        };
+        println!();
+        println!("=== 校准 {label}（{control_id}）===");
+        println!("配对转速：{rpm_id}");
+        match run_one_calibration(&mut *hardware, control_id, rpm_id, options, interval, request.quiet) {
+            Ok(outcome) => {
+                print_outcome(&outcome);
+                results.push((control_id.clone(), outcome));
+            }
+            Err(error) => {
+                println!("✗ 中止：{error}");
+                failures.push(format!("{control_id}：{error}"));
+            }
+        }
+    }
+
+    // 无论成功失败，都把控制权交还固件：校准过程中我们是手动驱动的。
+    for (control_id, _) in &targets {
+        let _ = hardware.restore_default(control_id);
+    }
+
+    if request.save && !results.is_empty() {
+        let mut config = resolved.config.clone();
+        for (control_id, outcome) in &results {
+            if let Some(control) = config.controls.iter_mut().find(|c| &c.id == control_id) {
+                control.calibration = outcome.table();
+                control.start_percent = outcome.start_percent;
+                control.stop_percent = outcome.stop_percent;
+            }
+        }
+        let name = match &request.profile {
+            Some(name) => name.clone(),
+            None => store.current()?.ok_or("没有当前配置档；用 --profile NAME 指定一个")?,
+        };
+        let path = store.save(&name, &config)?;
+        println!();
+        println!("已把 {} 个控制点的校准写回 {}", results.len(), path.display());
+    } else if request.save {
+        println!();
+        println!("（没有成功的校准结果，配置未改动）");
+    }
+
+    if !failures.is_empty() {
+        println!();
+        println!("以下控制点没有校准成功：");
+        for failure in &failures {
+            println!("  ✗ {failure}");
+        }
+        return Err("部分校准失败".into());
+    }
+    Ok(())
+}
+
+/// 校准用的硬件：`--backend fake` 时是内存里的模拟硬件。
+///
+/// 模拟后端让整条校准链路（状态机 + CLI 交互 + 写回配置）能在没有风扇的机器上跑通，
+/// 包括"风扇会停转 → 需要找启动点"这条真机上最难复现的路径。
+/// 校准用的硬件句柄 + 可选的 sidecar 进程守卫。
+type CalibrationHardware = (Option<SidecarProcess>, Box<dyn Hardware>);
+
+fn open_calibration_hardware(
+    settings: &SidecarSettings,
+    backend: Backend,
+    config: &LimefanConfig,
+) -> Result<CalibrationHardware, Box<dyn std::error::Error>> {
+    match backend {
+        Backend::Fake => {
+            let mut hardware = MockHardware::for_config(config);
+            hardware.open()?;
+            Ok((None, Box::new(hardware)))
+        }
+        Backend::Lhm => {
+            let session = open_session(settings)?;
+            Ok((session.process, Box::new(session.hardware)))
+        }
+    }
+}
+
+/// 挑出要校准的控制点：`--all` 取配置里全部启用的；否则取指定的那一个。
+fn pick_targets(
+    config: &LimefanConfig,
+    request: &CalibrateRequest,
+) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+    if let Some(id) = &request.id {
+        let label = config
+            .controls
+            .iter()
+            .find(|control| &control.id == id)
+            .map_or_else(|| id.clone(), |control| control.name.clone());
+        return Ok(vec![(id.clone(), label)]);
+    }
+    Ok(config
+        .controls
+        .iter()
+        .filter(|control| control.enabled)
+        .map(|control| {
+            let label = if control.name.is_empty() { control.id.clone() } else { control.name.clone() };
+            (control.id.clone(), label)
+        })
+        .collect())
+}
+
+/// 驱动一个控制点的完整扫描。返回结果或中止原因。
+fn run_one_calibration(
+    hardware: &mut dyn Hardware,
+    control_id: &str,
+    rpm_id: &str,
+    options: ScannerOptions,
+    interval: Duration,
+    quiet: bool,
+) -> Result<CalibrationOutcome, Box<dyn std::error::Error>> {
+    let (mut scanner, mut action) = CalibrationScanner::start(options);
+    let mut last_phase = None;
+    let mut ticks = 0u32;
+
+    loop {
+        match action {
+            CalibrationAction::Wait => {}
+            CalibrationAction::Set { percent } => {
+                hardware.set_percent(&control_id.to_string(), percent, false)?;
+            }
+            CalibrationAction::Done(outcome) => return Ok(outcome),
+            CalibrationAction::Aborted(reason) => return Err(reason.to_string().into()),
+        }
+
+        let progress = scanner.progress();
+        if !quiet {
+            let phase_changed = last_phase != Some(progress.phase);
+            last_phase = Some(progress.phase);
+            if phase_changed {
+                println!();
+                println!("  [{:>4}s] {}", progress.elapsed_ticks, progress.phase.label());
+            }
+            let rpm = read_rpm(hardware, rpm_id);
+            println!(
+                "  [{:>4}s] {:>5.0}% → {:>6}   已记录 {} 点",
+                progress.elapsed_ticks,
+                progress.current_percent,
+                rpm.map_or("读不到".to_string(), |value| format!("{value:.0} rpm")),
+                progress.points
+            );
+        }
+
+        std::thread::sleep(interval);
+        let rpm = read_rpm(hardware, rpm_id);
+        action = scanner.step(CalibrationInput { rpm, cancelled: false });
+        ticks = ticks.saturating_add(1);
+        if ticks > 5000 {
+            return Err("扫描步数超出上限（状态机可能没在推进）".into());
+        }
+    }
+}
+
+fn read_rpm(hardware: &mut dyn Hardware, rpm_id: &str) -> Option<f32> {
+    hardware.refresh().ok().and_then(|snapshot| snapshot.rpms.get(rpm_id).copied().flatten())
+}
+
+fn print_outcome(outcome: &CalibrationOutcome) {
+    println!();
+    if !outcome.is_usable() {
+        println!("⚠ 这次扫描不足以组成可用的校准表（至少需要 2 个点且最高转速大于最低转速）。");
+    }
+    println!("扫到的表（% → RPM）：");
+    for point in outcome.table() {
+        println!("  {:>4}% → {:>6} rpm", point.percent, point.rpm);
+    }
+    println!();
+    println!(
+        "转速范围：{} – {} rpm；启动点 {}%；停止点 {}%",
+        outcome.min_rpm, outcome.max_rpm, outcome.start_percent as i64, outcome.stop_percent as i64
+    );
+    for warning in &outcome.warnings {
+        println!("⚠ {warning}");
     }
 }
 
@@ -982,6 +1441,51 @@ mod tests {
         assert_eq!(format_reading(Some(f32::NAN), "%.1 °C"), "读不到");
         assert_eq!(format_reading(Some(0.0), "%.0 rpm"), "0 rpm");
         assert_eq!(format_reading(Some(45.5), "%.1 °C"), "45.5 °C");
+    }
+
+    fn sensor(id: &str, name: &str, kind: limefan_core::SensorKind) -> limefan_engine::SensorInfo {
+        limefan_engine::SensorInfo { id: id.into(), name: name.into(), origin: "测试硬件".into(), kind }
+    }
+
+    #[test]
+    fn adopt_prefers_the_cpu_package_temperature() {
+        let sensors = vec![
+            sensor("/lpc/nct6687d/temperature/0", "System", limefan_core::SensorKind::Temperature),
+            sensor("/amdcpu/0/temperature/2", "Core (Tctl/Tdie)", limefan_core::SensorKind::Temperature),
+            sensor("/gpu-nvidia/0/temperature/0", "GPU Core", limefan_core::SensorKind::Temperature),
+        ];
+        let picked = pick_temperature(&sensors, TemperatureRole::Cpu).unwrap();
+        assert_eq!(picked.id, "/amdcpu/0/temperature/2");
+    }
+
+    #[test]
+    fn adopt_prefers_a_board_temperature_and_ignores_the_gpu() {
+        let sensors = vec![
+            sensor("/amdcpu/0/temperature/2", "Core (Tctl/Tdie)", limefan_core::SensorKind::Temperature),
+            sensor("/lpc/nct6687d/temperature/1", "Motherboard", limefan_core::SensorKind::Temperature),
+            sensor("/gpu-nvidia/0/temperature/0", "GPU Core", limefan_core::SensorKind::Temperature),
+        ];
+        let picked = pick_temperature(&sensors, TemperatureRole::Board).unwrap();
+        assert_eq!(picked.id, "/lpc/nct6687d/temperature/1");
+    }
+
+    #[test]
+    fn adopt_ignores_non_temperature_sensors() {
+        let sensors = vec![
+            sensor("/lpc/nct6687d/fan/0", "CPU Fan", limefan_core::SensorKind::Rpm),
+            sensor("/lpc/nct6687d/control/0", "CPU Fan", limefan_core::SensorKind::Control),
+        ];
+        assert!(pick_temperature(&sensors, TemperatureRole::Cpu).is_none());
+        assert!(pick_temperature(&sensors, TemperatureRole::Board).is_none());
+    }
+
+    #[test]
+    fn adopt_returns_nothing_when_no_temperature_looks_like_the_role() {
+        // 只有 GPU 温度：既不是 CPU 也不是主板
+        let sensors =
+            vec![sensor("/gpu-nvidia/0/temperature/0", "GPU Core", limefan_core::SensorKind::Temperature)];
+        assert!(pick_temperature(&sensors, TemperatureRole::Cpu).is_none());
+        assert!(pick_temperature(&sensors, TemperatureRole::Board).is_none());
     }
 
     #[test]

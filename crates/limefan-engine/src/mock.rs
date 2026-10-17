@@ -135,7 +135,9 @@ impl MockHardware {
             }
             hw.ensure_temperature(&sensor.name, 45.0);
         }
-        // 控制点
+        // 控制点：有校准表就用校准表（于是 RPM 模式与校准校验都像真机），
+        // 否则用一把"低于 15% 不转"的典型风扇 —— 这样 `--backend fake calibrate`
+        // 能真正走完"逐步降速 → 停转 → 找启动点"那条路径。
         for control in &config.controls {
             hw.ensure_control(&control.id, control.paired_rpm.as_deref());
             if control.calibration.len() >= 2 {
@@ -147,6 +149,8 @@ impl MockHardware {
                         .map(|point| (f32::from(point.percent), f32::from(point.rpm)))
                         .collect(),
                 );
+            } else {
+                hw.set_fan_map(&control.id, vec![(0.0, 0.0), (14.0, 0.0), (15.0, 180.0), (100.0, 1800.0)]);
             }
         }
         // sync 曲线引用的控制点可能没有单独的配置条目
