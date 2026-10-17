@@ -645,6 +645,8 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 | 10 | 客户端"没关连接就消失"（读线程还阻塞在 read 上）时，服务端会一直阻塞在 read 上：单连接的服务端因此**再也接不了新连接**，表现是"客户端重启之后连不上" | 重连永远失败 | 服务端每条连接一个线程 + 多管道实例；`a_dead_sidecar_is_reported_and_a_restarted_one_is_picked_up` |
 | 11 | **枚举传感器前没有先 `Update()`**：LHM 的 `IHardware.Sensors` 只返回**已激活**的传感器，而 SuperIO 的温度/风扇是在 `Update()` 里才激活的（构造函数只激活 Control） | 主板只列出控制点、温度和转速全空，于是"配对转速"全是 `—`；而 GPU 传感器在构造函数里就读了值，所以"GPU 有、主板没有"。**模拟后端永远测不出来** | 构造函数里先 `RefreshSensors()` 再 `RebuildIndex()`；`Snapshot()` 里按"关心的传感器数"判断索引是否过期 |
 | 12 | LHM 的 `PawnIo.Execute` 在模块没加载时**静默返回全 0**；`PawnIo.IsInstalled` 只读注册表、不代表设备能打开；SuperIO 检测被 `WaitIsaBus(100)` 包着、拿不到互斥体就整段跳过 Detect | 主板传感器凭空消失、CPU 温度读成 0，全程没有任何错误 | sidecar 握手时自报「已提权 / 未提权」「设备可用 / 不可用」+ Win32 错误码，并把"主板组一个传感器都没有"翻译成三条可操作的原因 |
+| 13 | 传输层把 `errorKind` 字符串按**侧车协议**的词汇表解析，于是控制面的分类（`unknownCurve`/`unknownProfile`/`calibration`）全被解析成 `other` | 客户端只能靠解析文案判断错误类型 —— 而文案是会改的 | 两个协议**共用一套错误词汇**（`limefan_ipc::protocol::ErrorKind`）；控制面不再有自己的 `CtlErrorKind` |
+| 14 | 引擎里「校准中的控制点指令」取自 step **之前**的进度，而快照里发布的 `calibration` 取自 step **之后** —— 同一个快照里两个字段差一拍 | CLI 按指令百分比去匹配控制点会间歇性匹配不上（日志里表现为"读不到 rpm"） | 校准步骤挪到控制循环**之前**，两个字段出自同一次 step；CLI 改成按控制点 id 取转速而不是按百分比猜 |
 
 ## 10. 风险登记册
 

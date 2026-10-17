@@ -119,12 +119,6 @@ impl LhmHardware {
         self.client.as_ref().and_then(SidecarClient::driver)
     }
 
-    /// sidecar 在握手时给出的提示（PawnIO 没装、主板传感器一个都没有……）。
-    #[must_use]
-    pub fn warnings(&self) -> &[String] {
-        self.client.as_ref().map_or(&[], SidecarClient::warnings)
-    }
-
     /// 连续失败次数（引擎用它决定是否摘除后端）。
     #[must_use]
     pub const fn failures(&self) -> u32 {
@@ -308,6 +302,10 @@ impl Hardware for LhmHardware {
             self.reconnect().map_err(HwError::from)?;
         }
         self.client.as_mut().expect("connected above").restore_default(id).map_err(to_hw)
+    }
+
+    fn warnings(&self) -> &[String] {
+        self.client.as_ref().map_or(&[], SidecarClient::warnings)
     }
 
     fn report(&self) -> String {

@@ -197,10 +197,19 @@ impl Engine {
 
 ### 1.9 工作分解
 
-| # | 任务 | 产出 | 人日 |
-|---|---|---|---|
-| a1 | `limefan-ipc::ctl` 协议 + 客户端 + 服务端 + 测试 | 复用 sidecar 那套骨架 | 2 |
-| a2 | `Engine` 增加 `CalibrationJob`（1.7） | 校准从 CLI 搬进引擎 | 1.5 |
+| # | 任务 | 产出 | 人日 | 状态 |
+|---|---|---|---|---|
+| a1 | 控制面协议 + 客户端 + 服务端 + 引擎适配 + 测试 | 新 crate `limefan-ctl`（不是塞进 `limefan-ipc`，见下） | 2 | ✅ 完成 |
+| a2 | `Engine` 增加 `CalibrationJob`（1.7） | 校准从 CLI 搬进引擎 | 1.5 | ✅ 完成 |
+
+> **a1 的一处设计修正**：协议没有放进 `limefan-ipc`，而是新开了 `limefan-ctl`。
+> 因为控制面要携带 `limefan_engine::Snapshot`，放进 `limefan-ipc` 会让这个"传输层"
+> 依赖整个引擎，任何只想用传输层的地方都被迫拖上引擎。
+>
+> 同时把 `limefan-ipc` 里那套**来之不易的传输层**抽成了通用件
+> （`limefan_ipc::transport`）：带超时的连接（读线程 + channel `recv_timeout`）、
+> `poisoned` 语义、每条连接一个线程的服务端、Unix 读超时 / Windows 多实例。
+> 两个协议共用一份 —— 那些行为都是真机上踩出来的，重写一遍一定会再踩一次。
 | a3 | `limefan-service`：守护进程 + supervisor + 信号处理 | 无窗口常驻 | 2 |
 | a4 | CLI 改造成客户端：`status` / 路由到引擎 / 单实例互斥体 | `sim`/`calibrate` 都走引擎 | 2 |
 | a5 | 计划任务安装/卸载（`schtasks` 或 TaskScheduler COM）+ 设置页开关 | 开机自启 | 1.5 |

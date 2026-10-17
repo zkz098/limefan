@@ -178,12 +178,17 @@ impl Response {
     }
 }
 
-/// 错误分类。
+/// 错误分类。**两个协议（侧车、控制面）共用这一套词汇。**
+///
+/// 共用的理由：传输层要把 `errorKind` 字符串翻译成类型化错误，而它不该知道
+/// "现在走的是哪个协议"。分成两套词汇会让控制面的分类在传输层被解析成
+/// `Other` —— 真机上第一次跑就是这样，`unknownCurve` 变成了 `other`，
+/// 客户端只能靠解析文案判断。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// 客户端给的 id 不在清单里。
+    /// 客户端给的传感器 id 不在清单里。
     UnknownSensor,
-    /// 这个操作 on this sensor 不支持（例如对只读传感器调用 `set`）。
+    /// 这个操作在该传感器上不支持（例如对只读传感器调用 `set`）。
     Unsupported,
     /// 请求本身不合法（缺字段、百分比越界……）。
     InvalidRequest,
@@ -191,6 +196,17 @@ pub enum ErrorKind {
     Driver,
     /// 协议版本不匹配。
     Protocol,
+    // ---- 控制面（`limefan-ctl`）用到的分类 ----
+    /// 控制点不存在。
+    UnknownControl,
+    /// 曲线不存在。
+    UnknownCurve,
+    /// 配置档不存在。
+    UnknownProfile,
+    /// 校准相关：已经有校准在跑，或没有校准可取消。
+    Calibration,
+    /// 引擎内部错误。
+    Engine,
     Internal,
     /// 未分类（含 unrecognized 字符串）。
     Other,
@@ -205,6 +221,11 @@ impl ErrorKind {
             Self::InvalidRequest => "invalidRequest",
             Self::Driver => "driver",
             Self::Protocol => "protocol",
+            Self::UnknownControl => "unknownControl",
+            Self::UnknownCurve => "unknownCurve",
+            Self::UnknownProfile => "unknownProfile",
+            Self::Calibration => "calibration",
+            Self::Engine => "engine",
             Self::Internal => "internal",
             Self::Other => "other",
         }
@@ -222,6 +243,11 @@ impl ErrorKind {
             "invalidRequest" => Self::InvalidRequest,
             "driver" => Self::Driver,
             "protocol" => Self::Protocol,
+            "unknownControl" => Self::UnknownControl,
+            "unknownCurve" => Self::UnknownCurve,
+            "unknownProfile" => Self::UnknownProfile,
+            "calibration" => Self::Calibration,
+            "engine" => Self::Engine,
             "internal" => Self::Internal,
             _ => Self::Other,
         }
@@ -357,6 +383,11 @@ mod tests {
             ErrorKind::InvalidRequest,
             ErrorKind::Driver,
             ErrorKind::Protocol,
+            ErrorKind::UnknownControl,
+            ErrorKind::UnknownCurve,
+            ErrorKind::UnknownProfile,
+            ErrorKind::Calibration,
+            ErrorKind::Engine,
             ErrorKind::Internal,
             ErrorKind::Other,
         ] {

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "limefan-ctl"
+description = "limefan 控制面：引擎与 UI/CLI 之间的 IPC 协议、客户端、服务端与引擎适配"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+limefan-core = { workspace = true }
+limefan-config = { workspace = true }
+limefan-engine = { workspace = true }
+limefan-ipc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

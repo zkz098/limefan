@@ -5,6 +5,7 @@ members = [
     "crates/limefan-config",
     "crates/limefan-ipc",
     "crates/limefan-engine",
+    "crates/limefan-ctl",
     "crates/limefan-backend-lhm",
     "crates/limefan-cli",
 ]
@@ -25,6 +26,7 @@ limefan-core = { path = "crates/limefan-core", version = "0.1.0" }
 limefan-config = { path = "crates/limefan-config", version = "0.1.0" }
 limefan-ipc = { path = "crates/limefan-ipc", version = "0.1.0" }
 limefan-engine = { path = "crates/limefan-engine", version = "0.1.0" }
+limefan-ctl = { path = "crates/limefan-ctl", version = "0.1.0" }
 limefan-backend-lhm = { path = "crates/limefan-backend-lhm", version = "0.1.0" }
 
 serde = { version = "1.0", features = ["derive", "rc"] }

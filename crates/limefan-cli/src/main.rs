@@ -29,10 +29,7 @@ use limefan_backend_lhm::{
     LhmHardware, SidecarProcess, connect_existing, discover_executable, missing_executable_hint,
 };
 use limefan_config::{LimefanConfig, ProfileStore};
-use limefan_core::{
-    CalibrationAction, CalibrationInput, CalibrationOutcome, CalibrationScanner, ScannerOptions, SensorId,
-    Severity,
-};
+use limefan_core::{CalibrationOutcome, ScannerOptions, SensorId, Severity};
 use limefan_engine::{DryRunHardware, Engine, Hardware, MockHardware, demo_config, hardware::inventory_of};
 use limefan_ipc::{DEFAULT_LHM_PIPE, PipeName};
 
@@ -1030,26 +1027,28 @@ fn calibrate(settings: &SidecarSettings, store: &ProfileStore, request: Calibrat
         println!("⚠ --fast：稳定性判定更松、每级等得更短，同样只建议用来先跑通链路。");
     }
 
-    let (process, mut hardware) = open_calibration_hardware(settings, request.backend, &resolved.config)?;
+    let (process, hardware) = open_calibration_hardware(settings, request.backend, &resolved.config)?;
     let _process_guard = process;
-    // 先枚举一次，拿到每个控制点配对的转速传感器 id。
-    let paired: BTreeMap<String, String> = hardware
-        .controls()
-        .into_iter()
-        .filter_map(|control| control.paired_rpm.map(|rpm| (control.id, rpm)))
-        .collect();
+
+    // 校准跑在**引擎**里，而不是由 CLI 直接驱动控制点。
+    //
+    // 这样被校准的那个控制点由扫描器驱动，**其它控制点照常按曲线工作** ——
+    // 早先 CLI 自己驱动时，一台有 7 个风扇的机器上另外 6 个会一直停在
+    // BIOS 最后设的占空比上，没人管。
+    let mut engine = Engine::new(hardware, resolved.config.clone())?;
+    print_issues(&engine);
 
     let mut results: Vec<(String, CalibrationOutcome)> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     for (control_id, label) in &targets {
-        let Some(rpm_id) = paired.get(control_id) else {
-            failures.push(format!("{control_id} 没有配对的转速传感器，无法校准"));
-            continue;
-        };
         println!();
         println!("=== 校准 {label}（{control_id}）===");
-        println!("配对转速：{rpm_id}");
-        match run_one_calibration(&mut *hardware, control_id, rpm_id, options, interval, request.quiet) {
+        if let Err(error) = engine.start_calibration(control_id, options) {
+            println!("✗ 无法开始：{error}");
+            failures.push(format!("{control_id}：{error}"));
+            continue;
+        }
+        match drive_calibration(&mut engine, control_id, interval, request.quiet) {
             Ok(outcome) => {
                 print_outcome(&outcome);
                 results.push((control_id.clone(), outcome));
@@ -1061,10 +1060,8 @@ fn calibrate(settings: &SidecarSettings, store: &ProfileStore, request: Calibrat
         }
     }
 
-    // 无论成功失败，都把控制权交还固件：校准过程中我们是手动驱动的。
-    for (control_id, _) in &targets {
-        let _ = hardware.restore_default(control_id);
-    }
+    // 无论成功失败，都把控制权交还固件（引擎析构时也会做，这里是显式的）。
+    engine.restore_all();
 
     if request.save && !results.is_empty() {
         let mut config = resolved.config.clone();
@@ -1148,37 +1145,30 @@ fn pick_targets(
 }
 
 /// 驱动一个控制点的完整扫描。返回结果或中止原因。
-fn run_one_calibration(
-    hardware: &mut dyn Hardware,
+/// 驱动引擎的 tick，直到校准任务结束。返回结果或中止原因。
+fn drive_calibration(
+    engine: &mut Engine,
     control_id: &str,
-    rpm_id: &str,
-    options: ScannerOptions,
     interval: Duration,
     quiet: bool,
 ) -> Result<CalibrationOutcome, Box<dyn std::error::Error>> {
-    let (mut scanner, mut action) = CalibrationScanner::start(options);
     let mut last_phase = None;
-    let mut ticks = 0u32;
+    for _ in 0..limefan_engine::MAX_CALIBRATION_TICKS {
+        let snapshot = engine.tick();
 
-    loop {
-        match action {
-            CalibrationAction::Wait => {}
-            CalibrationAction::Set { percent } => {
-                hardware.set_percent(&control_id.to_string(), percent, false)?;
-            }
-            CalibrationAction::Done(outcome) => return Ok(outcome),
-            CalibrationAction::Aborted(reason) => return Err(reason.to_string().into()),
-        }
-
-        let progress = scanner.progress();
-        if !quiet {
+        if !quiet && let Some(progress) = snapshot.calibration {
             let phase_changed = last_phase != Some(progress.phase);
             last_phase = Some(progress.phase);
             if phase_changed {
                 println!();
                 println!("  [{:>4}s] {}", progress.elapsed_ticks, progress.phase.label());
             }
-            let rpm = read_rpm(hardware, rpm_id);
+            // 按 id 取，而不是按百分比去猜 —— 后者在有多个控制点时并不可靠
+            let rpm = snapshot
+                .controls
+                .iter()
+                .find(|control| control.id == control_id)
+                .and_then(|control| control.rpm);
             println!(
                 "  [{:>4}s] {:>5.0}% → {:>6}   已记录 {} 点",
                 progress.elapsed_ticks,
@@ -1188,18 +1178,16 @@ fn run_one_calibration(
             );
         }
 
-        std::thread::sleep(interval);
-        let rpm = read_rpm(hardware, rpm_id);
-        action = scanner.step(CalibrationInput { rpm, cancelled: false });
-        ticks = ticks.saturating_add(1);
-        if ticks > 5000 {
-            return Err("扫描步数超出上限（状态机可能没在推进）".into());
+        if let Some(result) = engine.take_calibration_result() {
+            return match result {
+                limefan_engine::CalibrationResult::Done { outcome, .. } => Ok(outcome),
+                limefan_engine::CalibrationResult::Aborted { reason, .. } => Err(reason.to_string().into()),
+            };
         }
+        std::thread::sleep(interval);
     }
-}
-
-fn read_rpm(hardware: &mut dyn Hardware, rpm_id: &str) -> Option<f32> {
-    hardware.refresh().ok().and_then(|snapshot| snapshot.rpms.get(rpm_id).copied().flatten())
+    engine.cancel_calibration();
+    Err("校准超过上限 tick 数，已取消".into())
 }
 
 fn print_outcome(outcome: &CalibrationOutcome) {

@@ -51,18 +51,22 @@
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
 pub mod client;
+pub mod error;
 pub mod fake;
 pub mod framing;
 pub mod protocol;
 pub mod server;
+pub mod transport;
 
-pub use client::{DEFAULT_TIMEOUT, IpcError, SidecarClient, connect_with_retry};
+pub use client::{DEFAULT_TIMEOUT, SidecarClient, connect_with_retry};
+pub use error::IpcError;
 pub use fake::FakeSidecar;
 pub use framing::{MAX_FRAME_BYTES, PipeName, PipeNameError, read_frame, write_frame};
 pub use protocol::{
     DEFAULT_LHM_PIPE, ErrorKind, PROTOCOL_VERSION, Request, Response, SensorDto, SnapshotPayload,
 };
 pub use server::{FuncHandler, SidecarHandle, SidecarHandler, SidecarServer};
+pub use transport::{Connection, ServerHandle, WireHandler, WireResponse};
 
 /// 给测试用的唯一管道名。
 ///

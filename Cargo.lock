@@ -288,6 +288,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "limefan-ctl"
+version = "0.1.0"
+dependencies = [
+ "limefan-config",
+ "limefan-core",
+ "limefan-engine",
+ "limefan-ipc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "limefan-engine"
 version = "0.1.0"
 dependencies = [

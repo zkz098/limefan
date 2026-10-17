@@ -145,7 +145,8 @@ pub enum CalibrationAction {
 }
 
 /// 扫描成功的结果。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub struct CalibrationOutcome {
     /// 扫描出的 `% → RPM` 表（按百分比降序，与扫描顺序一致）。
     pub points: Vec<CalibrationPoint>,
@@ -180,7 +181,8 @@ impl CalibrationOutcome {
 }
 
 /// 扫描中止的原因。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CalibrationAbort {
     #[error("校准被取消")]
     Cancelled,
@@ -193,7 +195,8 @@ pub enum CalibrationAbort {
 }
 
 /// 扫描进度，给 CLI / UI 显示用。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CalibrationProgress {
     pub phase: CalibrationPhase,
     /// 当前正在等的占空比。
@@ -202,7 +205,8 @@ pub struct CalibrationProgress {
     pub elapsed_ticks: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CalibrationPhase {
     FullSpeed,
     Descending,

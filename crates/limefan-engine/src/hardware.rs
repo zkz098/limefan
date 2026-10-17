@@ -118,6 +118,15 @@ pub trait Hardware: Send + std::fmt::Debug {
     /// 交还固件缺省（BIOS 曲线 / GPU 的 zero-RPM 自动模式）。
     fn restore_default(&mut self, id: &SensorId) -> Result<(), HwError>;
 
+    /// 后端在启动时发现的、需要让用户知道的问题。
+    ///
+    /// 例如 "PawnIO 未安装"、"主板传感器一个都没有"。LHM 的失败是静默的，
+    /// 这个通道是把它们送到 UI 的唯一途径 —— 否则用户只会看到"少了一堆传感器"
+    /// 而不知道为什么。
+    fn warnings(&self) -> &[String] {
+        &[]
+    }
+
     /// 诊断报告，"导出硬件报告"用。
     fn report(&self) -> String {
         String::new()

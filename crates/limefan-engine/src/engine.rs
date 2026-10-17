@@ -4,7 +4,7 @@
 //! 一个 tick 做的事情，顺序固定：
 //!
 //! ```text
-//! refresh 硬件  →  自定义传感器  →  曲线（拓扑序）  →  控制点（算 + 写）  →  快照
+//! refresh 硬件 → 自定义传感器 → 曲线（拓扑序）→ 控制点（算 + 写）→ 校准任务 → 快照
 //! ```
 //!
 //! 与常见的对标实现相比，这里把**自定义传感器放在曲线之前**：派生温度在
@@ -15,12 +15,13 @@
 use std::collections::BTreeMap;
 
 use limefan_core::{
-    CommandMode, ControlConfig, ControlInput, ControlRuntime, CurveInput, CurveSample, CustomSensor,
-    FanCurve, SensorId, Step, is_valid_reading,
+    CalibrationProgress, CommandMode, ControlConfig, ControlInput, ControlRuntime, CurveInput, CurveSample,
+    CustomSensor, FanCurve, ScannerOptions, SensorId, Step, is_valid_reading,
 };
 
 use limefan_config::{HardwareInventory, LimefanConfig, index_by_name, topological_order};
 
+use crate::calibration_job::{CalibrationResult, CalibrationState};
 use crate::hardware::{ControlInfo, Hardware, HwError, SensorInfo};
 
 /// 后端连续失败多少次就放弃它（并把控制权交还固件）。
@@ -35,10 +36,17 @@ pub enum EngineError {
     Hardware(#[from] HwError),
     #[error("config error: {0}")]
     Config(#[from] limefan_config::ConfigError),
+    #[error("没有这个控制点：{0}")]
+    UnknownControl(String),
+    #[error("控制点 {control} 没有配对的转速传感器，无法校准")]
+    NoPairedSensor { control: String },
+    #[error("已经有一个校准任务在进行中")]
+    CalibrationInProgress,
 }
 
 /// 一个控制点在某一 tick 的状态。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ControlSnapshot {
     pub id: SensorId,
     pub name: String,
@@ -60,7 +68,8 @@ pub struct ControlSnapshot {
 }
 
 /// 一个 tick 结束后的完整状态，供 UI / CLI / IPC 消费。
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     /// 自启动以来的 tick 序号。
     pub seq: u64,
@@ -68,6 +77,8 @@ pub struct Snapshot {
     pub rpms: BTreeMap<SensorId, Option<f32>>,
     pub curves: BTreeMap<String, Option<f32>>,
     pub controls: Vec<ControlSnapshot>,
+    /// 正在进行的校准任务（如果有）。
+    pub calibration: Option<CalibrationProgress>,
     /// 本 tick 遇到的问题（人类可读）。
     pub errors: Vec<String>,
 }
@@ -87,6 +98,7 @@ pub struct Engine {
     sensor_info: Vec<SensorInfo>,
     control_info: Vec<ControlInfo>,
     snapshot: Snapshot,
+    calibration: CalibrationState,
     refresh_failures: u32,
     degraded: bool,
     shutdown: bool,
@@ -195,6 +207,7 @@ impl Engine {
             sensor_info: Vec::new(),
             control_info,
             snapshot: Snapshot::default(),
+            calibration: CalibrationState::default(),
             refresh_failures: 0,
             degraded: false,
             shutdown: false,
@@ -231,6 +244,21 @@ impl Engine {
         self.hardware.as_ref()
     }
 
+    /// 后端在启动时发现的、需要让用户知道的问题（例如 PawnIO 没装、主板传感器一个都没有）。
+    ///
+    /// 透传给控制面协议，让 UI/CLI 能显示出来 —— LHM 的失败是静默的，
+    /// 这是把"为什么少了一堆传感器"送到用户眼前的唯一通道。
+    #[must_use]
+    pub fn hardware_warnings(&self) -> &[String] {
+        self.hardware.warnings()
+    }
+
+    /// 后端名（用于状态页显示当前用的是哪个后端）。
+    #[must_use]
+    pub fn backend_name(&self) -> &str {
+        self.hardware.name()
+    }
+
     #[must_use]
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
@@ -265,6 +293,7 @@ impl Engine {
                 }
                 self.snapshot.seq = seq;
                 self.snapshot.errors = errors;
+                self.snapshot.calibration = self.calibration.status();
                 return &self.snapshot;
             }
         };
@@ -294,7 +323,30 @@ impl Engine {
             }
         }
 
+        // 2.5) 校准任务
+        //
+        // 放在控制循环**之前**：这样本 tick 的快照里，"校准中的控制点指令"
+        // 与"校准进度"出自同一次 step，两者不会差一拍（差一拍时调用方按
+        // 指令去匹配控制点会匹配不上，真机上第一跑就表现为日志里的"读不到"）。
+        if self.calibration.step(self.hardware.as_mut(), &hardware_snapshot, seq)
+            && let Some(id) = self.calibration.active_control().map(str::to_string)
+        {
+            // 任务结束：把这个控制点复位成"未激活"。
+            //
+            // 刻意**忽略** `deactivate()` 返回的动作 —— 它会要求交还固件，
+            // 而这里不该多写一次寄存器：复位状态之后，下一 tick 控制点会从
+            // 硬件当前读数重新接管，中间不会有一拍的空档。
+            if let Some(control) = self.controls.iter_mut().find(|control| control.config().id == id) {
+                let _ = control.deactivate();
+            }
+        }
+
         // 3) 控制点：算 + 写
+        //
+        // 正在校准的那个控制点由扫描器驱动（见 2.5），这里只发布它的状态 ——
+        // 这样校准期间**其它控制点照常按曲线工作**，而不是像以前那样没人管。
+        let calibrating = self.calibration.active_control().map(str::to_string);
+        let calibration_percent = self.calibration.status().map(|progress| progress.current_percent);
         let modes = self.curve_modes.clone();
         let mut control_snapshots = Vec::with_capacity(self.controls.len());
         for control in &mut self.controls {
@@ -310,6 +362,31 @@ impl Engine {
                     control.calibration().is_some(),
                 )
             };
+            if calibrating.as_deref() == Some(id.as_str()) {
+                let hardware_percent = hardware_snapshot.controls.get(&id).copied().flatten();
+                let rpm = paired_rpm
+                    .as_ref()
+                    .and_then(|rpm_id| hardware_snapshot.rpms.get(rpm_id))
+                    .copied()
+                    .flatten();
+                control_snapshots.push(ControlSnapshot {
+                    id,
+                    name,
+                    enabled,
+                    manual,
+                    command: calibration_percent,
+                    hardware_percent,
+                    rpm,
+                    paired_rpm,
+                    curve: curve_name,
+                    external_override: false,
+                    in_avoid: false,
+                    activated: true,
+                    calibration_valid,
+                });
+                continue;
+            }
+
             let sample = curve_name.as_ref().and_then(|name| {
                 curve_values.get(name).map(|value| CurveSample {
                     value: *value,
@@ -362,9 +439,66 @@ impl Engine {
             rpms: hardware_snapshot.rpms,
             curves: curves_snapshot,
             controls: control_snapshots,
+            calibration: self.calibration.status(),
             errors,
         };
         &self.snapshot
+    }
+
+    // ------------------------------------------------------------ 校准
+
+    /// 开始校准一个控制点。
+    ///
+    /// 校准期间该控制点由扫描器驱动，**其它控制点照常按曲线工作**。
+    /// 进度通过快照发布（[`Snapshot::calibration`]），结果用
+    /// [`Engine::take_calibration_result`] 取。
+    pub fn start_calibration(
+        &mut self,
+        control_id: &str,
+        options: ScannerOptions,
+    ) -> Result<(), EngineError> {
+        let Some(target) = self.controls.iter().find(|control| control.config().id == control_id) else {
+            return Err(EngineError::UnknownControl(control_id.to_string()));
+        };
+        let Some(paired_rpm) = target.config().paired_rpm.clone() else {
+            return Err(EngineError::NoPairedSensor { control: control_id.to_string() });
+        };
+
+        self.calibration.start(
+            self.hardware.as_mut(),
+            control_id.to_string(),
+            paired_rpm,
+            options,
+            self.snapshot.seq,
+        )?;
+
+        // 把这个控制点复位成"未激活"：校准期间它不再走曲线，结束后从硬件
+        // 当前读数重新接管（而不是从一个可能已经过时的旧指令继续）。
+        // 这里同样忽略返回的动作，不多写一次寄存器。
+        if let Some(control) = self.controls.iter_mut().find(|control| control.config().id == control_id) {
+            let _ = control.deactivate();
+        }
+        Ok(())
+    }
+
+    /// 正在进行的校准任务的进度。
+    #[must_use]
+    pub fn calibration_status(&self) -> Option<CalibrationProgress> {
+        self.calibration.status()
+    }
+
+    /// 取消正在进行的校准。返回是否真的有任务被取消。
+    pub fn cancel_calibration(&mut self) -> bool {
+        let cancelled = self.calibration.cancel();
+        if cancelled && let Some(id) = self.calibration.active_control().map(str::to_string) {
+            let _ = id;
+        }
+        cancelled
+    }
+
+    /// 取走已结束的校准结果（取过就没了）。
+    pub fn take_calibration_result(&mut self) -> Option<CalibrationResult> {
+        self.calibration.take_result()
     }
 
     /// 打开手动控制。
@@ -379,6 +513,11 @@ impl Engine {
     /// 开关一个控制点。
     pub fn set_enabled(&mut self, control_id: &str, enabled: bool) -> bool {
         self.mutate_control(control_id, |cfg| cfg.enabled = enabled)
+    }
+
+    /// 开关"检测到外部篡改时主动抢回控制权"。
+    pub fn set_force_apply(&mut self, control_id: &str, force_apply: bool) -> bool {
+        self.mutate_control(control_id, |cfg| cfg.force_apply = force_apply)
     }
 
     /// 给控制点绑定曲线（`None` = 解绑）。

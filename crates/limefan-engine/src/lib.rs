@@ -13,12 +13,14 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
+pub mod calibration_job;
 pub mod composite;
 pub mod dry_run;
 pub mod engine;
 pub mod hardware;
 pub mod mock;
 
+pub use calibration_job::{CalibrationJob, CalibrationResult, CalibrationState, MAX_CALIBRATION_TICKS};
 pub use composite::CompositeHardware;
 pub use dry_run::{DryRunHardware, DryRunWrite};
 pub use engine::{ControlSnapshot, Engine, EngineError, MAX_REFRESH_FAILURES, Snapshot, TICK};
