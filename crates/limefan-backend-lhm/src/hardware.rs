@@ -218,6 +218,16 @@ impl Hardware for LhmHardware {
         "LibreHardwareMonitor (sidecar)"
     }
 
+    /// 握手时 sidecar 会自报"设备可用 / 不可用"。设备不可用时重启进程毫无意义 ——
+    /// 那只会把同一句警告刷五遍。监督者据此**不重启**，直接摘除后端。
+    fn device_ready(&self) -> bool {
+        // 判据是 sidecar 自己报的那几句（见 `lhm-sidecar/README.md` 的握手约定）。
+        // 用关键词而不是整句匹配：文案改过几次，而这几个词是稳定的。
+        !self.warnings().iter().any(|warning| {
+            warning.contains("设备不可用") || warning.contains("未提权") || warning.contains("未安装")
+        })
+    }
+
     fn open(&mut self) -> Result<(), HwError> {
         self.wanted_open = true;
         let result = self.establish();

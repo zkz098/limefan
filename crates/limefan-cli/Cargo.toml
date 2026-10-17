@@ -18,6 +18,7 @@ limefan-config = { workspace = true }
 limefan-engine = { workspace = true }
 limefan-ipc = { workspace = true }
 limefan-ctl = { workspace = true }
+limefan-service = { workspace = true }
 limefan-backend-lhm = { workspace = true }
 limefan-backend-pawnio = { workspace = true }
 clap = { workspace = true }

@@ -88,6 +88,20 @@ impl EngineLock {
     pub fn describe() -> String {
         imp::describe()
     }
+
+    /// 告诉下一位持有者"我是干净退出的"。
+    ///
+    /// 看门狗靠这个区分两种情况：
+    ///
+    /// * **干净退出**（走正常收摊路径，风扇已经交还固件）→ 什么都不用做；
+    /// * **被硬杀**（`TerminateProcess`，`Drop` 没跑）→ 风扇还锁在我们最后写入的值上，
+    ///   看门狗必须去交还。
+    ///
+    /// Windows 上这是空操作：命名互斥体的 `WAIT_ABANDONED` 本身就表达了"持有者
+    /// 没释放就死了"。Unix 的 `flock` 没有这个语义，所以在锁文件里留一个标记。
+    pub fn mark_clean_shutdown(&self) {
+        imp::mark_clean();
+    }
 }
 
 // ------------------------------------------------------------------- Unix
@@ -116,8 +130,13 @@ mod imp {
         _file: File,
     }
 
+    /// 干净退出的标记。写在锁文件里。
+    const CLEAN: &[u8] = b"clean\n";
+
     pub fn acquire() -> Result<(Handle, LockOutcome), LockError> {
         let path = lock_path();
+        // 先看这个文件**存不存在**：不存在 = 第一次跑，不该报"上次崩了"。
+        let existed = path.exists();
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -134,9 +153,51 @@ mod imp {
                 _ => Err(LockError::Unavailable(format!("flock：{error}"))),
             };
         }
-        // Unix 的 flock 没有 "abandoned" 概念：持有者一死，内核直接释放。
-        // 所以这里永远报 Acquired —— 该平台的"异常退出"在语义上不存在。
-        Ok((Handle { _file: file }, LockOutcome::Acquired))
+        // 拿到了锁。现在判断上一位持有者是不是**异常退出**：
+        // 文件里有 "clean" 标记 = 它走完了收摊路径；文件存在但没标记 = 它被硬杀了。
+        let mut previous = Vec::new();
+        {
+            use std::io::{Read as _, Seek as _};
+            let mut reader = &file;
+            let _ = reader.read_to_end(&mut previous);
+            let _ = reader.seek(std::io::SeekFrom::Start(0));
+        }
+        let crashed = existed && previous.as_slice() != CLEAN;
+
+        // 立刻把标记清掉：从现在起"我们正在跑"，被硬杀的话下一位会看到空文件。
+        // （`truncate` 需要写权限，上面已经按读写打开了。）
+        file.set_len(0).map_err(|error| LockError::Unavailable(format!("清空锁文件失败：{error}")))?;
+        // 记下我们的 pid，纯粹为了诊断（"谁占着锁"）。
+        {
+            use std::io::{Seek as _, Write as _};
+            let mut writer = &file;
+            let _ = writer.write_all(format!("running {}\n", std::process::id()).as_bytes());
+            let _ = writer.flush();
+            let _ = writer.seek(std::io::SeekFrom::Start(0));
+        }
+
+        Ok((
+            Handle { _file: file },
+            if crashed { LockOutcome::RecoveredFromCrash } else { LockOutcome::Acquired },
+        ))
+    }
+
+    /// 在锁文件里写下"干净退出"。
+    pub fn mark_clean() {
+        let path = lock_path();
+        // 只在**我们持有锁**的时候才该写；拿不到就不写（说明我们已经不是持有者了）。
+        let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
+            return;
+        };
+        let Ok(()) = (|| -> std::io::Result<()> {
+            file.set_len(0)?;
+            use std::io::Write as _;
+            let mut writer = &file;
+            writer.write_all(CLEAN)?;
+            writer.flush()
+        })() else {
+            return;
+        };
     }
 
     pub fn is_held_by_another() -> bool {
@@ -253,6 +314,11 @@ mod imp {
     pub fn describe() -> String {
         ENGINE_LOCK_NAME.to_string()
     }
+
+    /// 空操作：命名互斥体的 `WAIT_ABANDONED` 本身就表达了"持有者没释放就死了"。
+    /// 正常退出走 `ReleaseMutex`（在 `Handle::drop` 里），于是下一位拿到的是
+    /// `WAIT_OBJECT_0` 而不是 `WAIT_ABANDONED`。
+    pub fn mark_clean() {}
 }
 
 /// 其它平台（理论上不会有）：退化成一个永远可获取的锁，并让调用方知道。
@@ -274,6 +340,8 @@ mod imp {
     pub fn describe() -> String {
         "（本平台无实现）".to_string()
     }
+
+    pub fn mark_clean() {}
 }
 
 /// 诊断用：锁的位置。
@@ -292,23 +360,35 @@ pub fn location() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    /// 测试用：同一进程内两次 flock 会互相冲突吗？
+    /// **一个**测试，一把全局锁。
     ///
-    /// Linux 的 `flock` 是**按打开文件描述**加锁的，同一进程再 open 一次会拿到
-    /// 新的描述，所以第二次会失败 —— 正好是我们要的语义（测试进程自己也算一个持有者）。
-    /// 但这也意味着测试之间会互相干扰，所以这个测试只能有一个。
+    /// 刻意不拆开：引擎互斥体是**全局**的（这正是它的意义），而 `cargo test` 默认
+    /// 并行跑同一个文件里的测试 —— 拆开之后它们会互相干扰。这不是测试写法问题，
+    /// 而是被测试的性质本身。
+    ///
+    /// 同一进程内两次 `flock` 会冲突吗？Linux 的 `flock` 是按**打开文件描述**加锁的，
+    /// 同一进程再 open 一次会拿到新的描述，所以第二次会失败 —— 正好是我们要的语义。
     #[test]
-    fn a_second_engine_cannot_start() {
+    fn the_engine_lock_is_exclusive_and_tells_clean_exits_from_crashes() {
+        // 1) 独占
         let first = EngineLock::try_acquire().expect("第一个应当拿到锁");
-        assert_eq!(first.outcome(), LockOutcome::Acquired);
         assert!(EngineLock::is_held_by_another(), "持有期间查询应当说有人在持有");
+        assert!(matches!(EngineLock::try_acquire(), Err(LockError::AlreadyRunning)), "第二个必须被挡住");
 
-        let second = EngineLock::try_acquire();
-        assert!(matches!(second, Err(LockError::AlreadyRunning)), "第二个必须被挡住，实际 {second:?}");
-
+        // 2) 干净退出：写下标记再释放 → 下一位应当看到 Acquired
+        first.mark_clean_shutdown();
         drop(first);
-        let third = EngineLock::try_acquire().expect("释放之后应当能拿到");
-        assert_eq!(third.outcome(), LockOutcome::Acquired);
+        let second = EngineLock::try_acquire().expect("释放之后应当能拿到");
+        assert_eq!(second.outcome(), LockOutcome::Acquired, "干净退出之后不该报崩溃");
+
+        // 3) 被硬杀：直接释放、不写标记 → 下一位应当看到 RecoveredFromCrash
+        //    （看门狗全靠这个信号：风扇还锁在我们最后写入的值上，必须去交还）
+        drop(second);
+        let third = EngineLock::try_acquire().expect("应当能再拿");
+        assert_eq!(third.outcome(), LockOutcome::RecoveredFromCrash, "没写干净标记就释放 = 被硬杀");
+
+        // 收尾：留下一个干净的状态，免得影响别的测试
+        third.mark_clean_shutdown();
         drop(third);
         assert!(!EngineLock::is_held_by_another(), "释放之后查询应当说没人持有");
     }

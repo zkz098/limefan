@@ -40,6 +40,12 @@ use crate::supervisor::{Supervisor, SupervisorEvent, SupervisorState};
 /// 控制环的周期。与 M1.5 的 CLI 一致：1 Hz。
 pub const DEFAULT_TICK: Duration = Duration::from_secs(1);
 
+/// 一个 tick 实际花了这么久以上，就认为机器**睡过一觉**。
+///
+/// 判据是"这一拍远超预期"：正常是 1 秒，休眠 8 小时醒来时是 8 小时。
+/// 阈值取 30 秒 —— 比任何正常的调度抖动都大得多，又远小于任何真实的休眠。
+pub const RESUME_GAP: Duration = Duration::from_secs(30);
+
 /// 服务的运行参数。
 #[derive(Debug, Clone)]
 pub struct ServiceOptions {
@@ -52,12 +58,16 @@ pub struct ServiceOptions {
     /// 存在的理由是验收脚本：`--run-for 20` 让"启动→观察→退出"变成一条可自动化的
     /// 命令，不用 `sleep` + `kill`。
     pub max_ticks: u64,
+    /// 一个 tick 实际花了这么久以上，就认为机器睡过一觉（见 [`RESUME_GAP`]）。
+    ///
+    /// 可配置是为了能在测试里把它调到几十毫秒 —— 否则验"休眠恢复"要真等 30 秒。
+    pub resume_gap: Duration,
 }
 
 impl ServiceOptions {
     #[must_use]
     pub fn new(pipe: PipeName) -> Self {
-        Self { pipe, tick: DEFAULT_TICK, max_ticks: 0 }
+        Self { pipe, tick: DEFAULT_TICK, max_ticks: 0, resume_gap: RESUME_GAP }
     }
 }
 
@@ -259,11 +269,37 @@ fn control_loop(context: ControlContext) {
         context;
 
     let mut last_summary = Instant::now();
+    let mut last_tick = Instant::now();
+    let mut recent_errors: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     loop {
         if shutdown.load(Ordering::Relaxed) {
             logger.info("收到收摊请求");
             break;
         }
+
+        // ---- 0) 休眠恢复：这一拍离上一拍太远，说明机器睡过一觉 ----
+        //
+        // 睡眠期间驱动可能被卸载重载、GPU 可能被重新初始化，于是原来那批传感器
+        // id 会失效。重建清单之后，按 id 引用它们的曲线与控制点就又能工作。
+        if last_tick.elapsed() >= options.resume_gap {
+            logger.warn(format!(
+                "距离上一拍过去了 {:?} —— 机器可能刚休眠恢复，重新枚举硬件",
+                last_tick.elapsed()
+            ));
+            let issues = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                engine.reenumerate()
+            }));
+            match issues {
+                Ok(issues) => {
+                    for issue in &issues {
+                        logger.warn(format!("重新枚举后：{issue}"));
+                    }
+                }
+                Err(_) => logger.error("重新枚举硬件时 panic"),
+            }
+        }
+        last_tick = Instant::now();
 
         // ---- 1) 一个 tick ----
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -282,11 +318,38 @@ fn control_loop(context: ControlContext) {
         }
         let count = ticks.fetch_add(1, Ordering::Relaxed) + 1;
 
+        // ---- 1.5) 把引擎报的问题送进日志与 status ----
+        //
+        // 引擎每 tick 会把"哪一路读失败、哪一路写失败"记在快照的 `errors` 里。
+        // 那些正是用户要看的东西（"为什么这个风扇不动了"），不送出去的话它们
+        // 只存在于内存里，而服务是无窗口进程。
+        {
+            let engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let errors: Vec<String> = engine.snapshot().errors.clone();
+            let degraded = engine.is_degraded();
+            drop(engine);
+            for error in &errors {
+                // 去重：同一条问题每 tick 都出现，不该每 tick 都写一遍日志
+                if !recent_errors.contains(error) {
+                    logger.warn(format!("引擎：{error}"));
+                    recent_errors.push_back(error.clone());
+                    while recent_errors.len() > 8 {
+                        recent_errors.pop_front();
+                    }
+                }
+            }
+            // 提示给 `status` 看：最近出过什么问题。
+            // 两个来源：引擎每 tick 报的（读失败、写失败、降级），以及日志里的
+            // 警告/错误（看门狗没起来、EC 空间等不到空闲、sidecar 起不来……）。
+            // 服务是无窗口进程，`limefan status` 是用户唯一的入口。
+            set_notes(&notes, &errors, &logger.recent(), degraded);
+        }
+
         // ---- 2) 监督 sidecar ----
         if let Some(shared) = supervisor.as_ref() {
             let mut supervisor = shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let event = supervisor.poll(Instant::now());
-            handle_supervisor_event(&event, &engine, &logger, &notes, &degraded, &supervisor);
+            handle_supervisor_event(&event, &engine, &logger, &notes, &degraded, &mut supervisor);
         }
 
         // ---- 3) 周期性的状态摘要 ----
@@ -321,6 +384,55 @@ fn control_loop(context: ControlContext) {
     logger.info("已交还全部控制权，退出");
 }
 
+/// 设备不可用的原因（没有就返回 `None`）。
+///
+/// 用 [`limefan_engine::Hardware::device_ready`] 这个**结构化信号**，而不是去
+/// 匹配警告文案 —— 文案会改，而这个信号不会。
+fn unusable_reason(engine: &Arc<Mutex<Engine>>) -> Option<String> {
+    let engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if engine.hardware().device_ready() {
+        return None;
+    }
+    let warnings = engine.hardware_warnings();
+    Some(if warnings.is_empty() { "后端报告设备不可用".to_string() } else { warnings.join("；") })
+}
+
+/// 把"最近出过什么问题"写进 `status` 的提示里。
+///
+/// 与监督者的提示分开管：监督者写的是 sidecar 的状态，这里写的是引擎这一侧
+/// 报出来的问题（读失败、写失败、后端降级）。两者都出现在 `status.warnings` 里。
+fn set_notes(
+    notes: &Arc<Mutex<Vec<String>>>,
+    engine_errors: &[String],
+    log_recent: &[String],
+    degraded: bool,
+) {
+    let Ok(mut notes) = notes.lock() else {
+        return;
+    };
+    // 保留监督者写的那几条（它们以 "sidecar" 开头），只替换引擎/日志这一侧
+    notes.retain(|note| note.starts_with("sidecar") || note.starts_with("后端已摘除"));
+    if degraded {
+        notes.push("后端已降级：全部控制权已交还固件".to_string());
+    }
+    // 引擎报的优先（"哪一路读失败"比日志里的其它警告更贴近用户的问题）
+    let mut lines: Vec<String> = Vec::new();
+    for error in engine_errors.iter().take(3) {
+        lines.push(format!("最近的问题：{error}"));
+    }
+    // 日志里最近的几条（最新在后，所以倒着取）。引擎自己报的那几条已经在上面了。
+    for warning in log_recent.iter().rev().take(3) {
+        if engine_errors.iter().any(|error| warning.contains(error.as_str())) {
+            continue;
+        }
+        let line = format!("最近的问题：{warning}");
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    notes.extend(lines.into_iter().take(5));
+}
+
 /// 把监督者事件翻译成引擎状态变化 + 日志 + `status` 提示。
 fn handle_supervisor_event(
     event: &SupervisorEvent,
@@ -328,7 +440,7 @@ fn handle_supervisor_event(
     logger: &Logger,
     notes: &Arc<Mutex<Vec<String>>>,
     degraded: &Arc<AtomicBool>,
-    supervisor: &Supervisor,
+    supervisor: &mut Supervisor,
 ) {
     let set_note = |text: Option<String>| {
         if let Ok(mut guard) = notes.lock() {
@@ -350,6 +462,13 @@ fn handle_supervisor_event(
         SupervisorEvent::Restarted { attempt } => {
             logger.warn(format!("sidecar 已重启（第 {attempt} 次），等待后端恢复"));
             set_note(Some(format!("sidecar 已重启 {attempt} 次")));
+            // 进程起来了不等于设备可用（没装 PawnIO、没提权）。这种情况重启多少次
+            // 都是白搭，只会把同一句警告刷五遍 —— 直接告诉监督者别再重启了。
+            if let Some(reason) = unusable_reason(engine) {
+                logger.error(format!("设备不可用：{reason} —— 不再重启 sidecar"));
+                set_note(Some(format!("设备不可用：{reason}")));
+                supervisor.note_unusable(reason);
+            }
         }
         SupervisorEvent::SpawnFailed { error, next_attempt_in } => {
             logger.error(format!("sidecar 起不来：{error}（{next_attempt_in:?} 后再试）"));
@@ -369,6 +488,8 @@ fn handle_supervisor_event(
         SupervisorEvent::Recovered => {
             logger.info("sidecar 稳定运行，恢复控制");
             set_note(None);
+            // 设备又可用了（用户装好了 PawnIO）→ 允许重新拉起
+            supervisor.note_usable(Instant::now());
             let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if engine.clear_degraded() {
                 logger.info("引擎已从降级状态恢复，控制点将重新接管");

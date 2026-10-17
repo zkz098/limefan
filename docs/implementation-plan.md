@@ -655,6 +655,9 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 | 20 | `MockBus` 只模拟"一个地址一个字节"，没有模拟 BAR 里**分 bank 的索引/数据窗口** | 芯片驱动通过索引/数据口读到的永远是"上一次写进数据口的字节"，于是所有芯片层测试都是假绿（温度读到 4 °C 而期望 45 °C）—— mock 不忠实的代价是整层测试失去意义 | `superio::nct67xx` 的全部测试 + `a_recorded_session_replays_into_the_same_readings` |
 | 21 | 温度探测只记下"这一路的源"，没记"这一路该从哪个寄存器读" | 真机的"源寄存器"会把值**重定向**到另一个表项上；每 tick 重读时按声明寄存器读，就会读到另一个通道的温度 | `a_source_is_only_claimed_once` |
 | 22 | `find_bars` 会遍历 LDN 0..0xFE 找基址，**遍历完把 LDN 留在 0xFE 上**；而我把"选 LDN"排在 `find_bars` 之前 | 读基址时读的是 0xFE 那个逻辑设备的寄存器，`0x60` 与 `0x64` 都得到 `0xFFFF`，整个后端打不开。真机上第一次跑就是这样（`hardware probe` 报"运行时基址无效"）。**mock 当时没模拟这个副作用**，所以 92 个测试全绿而真机直接失败 | `the_ldn_is_reselected_after_finding_bars` + `finding_bars_after_selecting_the_ldn_breaks_the_base_read` + `find_bars_leaves_the_ldn_where_the_real_module_does` |
+| 23 | 看门狗要靠"上一位持有者是不是异常退出"做判断，而 `flock` 没有 `WAIT_ABANDONED` 那种语义 | 分不清"引擎干净退出"（风扇已交还，什么都不用做）和"引擎被硬杀"（风扇还锁着，必须交还）—— 分不清就只能每次都交还，那会平白打断 BIOS 曲线 | `the_engine_lock_is_exclusive_and_tells_clean_exits_from_crashes` + 看门狗那 5 个场景 |
+| 24 | 半度位解码只写了分支没写实现（`HalfByte` 直接返回整数字节） | 679x 家族的温度**永远差 0.5 °C**，而且不报任何错 —— 最难发现的那种。新建模的 6797D 测试期望 45.5 得到 45.0 才抓到 | `the_half_bit_actually_changes_the_value` |
+| 25 | 测试用了**全局**资源（引擎互斥体、管道名）却按 `#[test]` 拆成多个 | 并行跑时互相干扰（一个持有锁，另一个就以为"引擎在跑"），表现为随机的假失败 | 看门狗与互斥体的测试都合并成**一个**测试函数，并写清"这不是测试写法问题，而是被测试的性质本身" |
 
 ## 10. 风险登记册
 

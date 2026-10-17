@@ -95,6 +95,12 @@ struct Cli {
     /// 打印将要做什么，然后退出（不做任何事）。
     #[arg(long)]
     dry_run: bool,
+
+    /// 看门狗模式：守着引擎互斥体，引擎被**硬杀**时把控制权交还固件。
+    ///
+    /// 正常由服务自己作为子进程拉起，不需要手动跑。
+    #[arg(long)]
+    watchdog: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -123,6 +129,9 @@ fn main() -> ExitCode {
 type AnyResult = Result<(), Box<dyn std::error::Error>>;
 
 fn run(cli: Cli) -> AnyResult {
+    if cli.watchdog {
+        return run_watchdog(&cli);
+    }
     let store = match &cli.config_dir {
         Some(dir) => ProfileStore::open(dir.clone()),
         None => ProfileStore::discover(),
@@ -192,17 +201,7 @@ fn run(cli: Cli) -> AnyResult {
 
     // ---- 3) 后端 + 引擎 + 监督者 ----
     // `auto` 先解析成具体后端，并把理由写进日志（用户应当知道"为什么它选了 LHM"）
-    let backend = match cli.backend {
-        Backend::Auto => {
-            let decision = limefan_backend_pawnio::hardware::decide_backend();
-            logger.info(format!("--backend auto：{}（{}）", decision.choice.label(), decision.reason));
-            match decision.choice {
-                limefan_backend_pawnio::hardware::BackendChoice::Pawnio => Backend::Pawnio,
-                limefan_backend_pawnio::hardware::BackendChoice::Lhm => Backend::Lhm,
-            }
-        }
-        other => other,
-    };
+    let backend = resolve_backend(cli.backend, &logger);
 
     let (hardware, supervisor): (Box<dyn Hardware>, Option<Supervisor>) = match backend {
         Backend::Fake => {
@@ -269,13 +268,161 @@ fn run(cli: Cli) -> AnyResult {
     service.start(store)?;
     logger.info(format!("引擎开始工作：{}", service.status_line()));
 
+    // 拉起看门狗子进程：它守着引擎互斥体，我们被**硬杀**时由它交还固件。
+    // 子进程不会被父进程的死带走（Windows 默认不是 job object），所以这一条
+    // 是唯一挡得住 TerminateProcess 的机制。
+    let watchdog = spawn_watchdog(&cli, &logger);
+
     service.wait();
+
+    // 走到这里说明我们是正常收摊（风扇已经交还）。先在锁里留个"干净"标记，
+    // 看门狗看到它就会自己退出，不会白交还一遍。
+    lock.mark_clean_shutdown();
+    stop_watchdog(watchdog, &logger);
 
     if let Some(supervisor) = service.supervisor_state() {
         logger.info(format!("监督者最终状态：{supervisor:?}"));
     }
     logger.info("limefan-service 退出");
     Ok(())
+}
+
+/// 拉起看门狗子进程。
+///
+/// 拉不起来**不是**致命错误（比如便携版里没有那个可执行文件）—— 记一条警告继续，
+/// 因为"没有看门狗"只是失去了硬杀之后的补救，服务本身照常工作。
+fn spawn_watchdog(cli: &Cli, logger: &Logger) -> Option<std::process::Child> {
+    let executable = std::env::current_exe().ok()?;
+    let mut command = std::process::Command::new(executable);
+    command.arg("--watchdog");
+    if let Some(dir) = &cli.config_dir {
+        command.arg("--config-dir").arg(dir);
+    }
+    if let Some(profile) = &cli.profile {
+        command.arg("--profile").arg(profile);
+    }
+    command.arg("--backend").arg(match cli.backend {
+        Backend::Lhm => "lhm",
+        Backend::Fake => "fake",
+        Backend::Pawnio => "pawnio",
+        Backend::Auto => "auto",
+    });
+    if cli.sidecar_pipe != DEFAULT_LHM_PIPE {
+        command.arg("--sidecar-pipe").arg(&cli.sidecar_pipe);
+    }
+    command.stdin(std::process::Stdio::null());
+    match command.spawn() {
+        Ok(child) => {
+            logger.info(format!("看门狗已启动（pid {}）", child.id()));
+            Some(child)
+        }
+        Err(error) => {
+            logger.warn(format!("看门狗没起来（{error}）—— 引擎被硬杀时风扇不会被自动交还"));
+            None
+        }
+    }
+}
+
+/// 停掉看门狗子进程（正常收摊时它已经该自己退了，这里只是确保不留孤儿）。
+fn stop_watchdog(mut child: Option<std::process::Child>, logger: &Logger) {
+    let Some(child) = child.as_mut() else {
+        return;
+    };
+    // 给它一点时间自己退（它每秒轮询一次锁）
+    for _ in 0..30 {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                logger.info("看门狗已自行退出");
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    logger.info("看门狗已停止");
+}
+
+/// 看门狗模式。
+///
+/// 它做两件事：等引擎互斥体被"遗弃"，然后**交还固件**。
+/// 这是唯一挡得住 `TerminateProcess` 的机制（那时 `Drop` 不会运行，
+/// 风扇会锁在我们最后写入的转速上）。
+fn run_watchdog(cli: &Cli) -> AnyResult {
+    let store = match &cli.config_dir {
+        Some(dir) => ProfileStore::open(dir.clone()),
+        None => ProfileStore::discover(),
+    };
+    let logger = open_logger(cli, &store)?;
+    let config = load_config(&store, cli.profile.as_deref())?;
+    logger.info(format!("看门狗启动：守着引擎互斥体（{}）", limefan_ctl::singleton::describe_location()));
+
+    let mut watchdog = limefan_service::Watchdog::new(logger.clone());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_for_signal = std::sync::Arc::clone(&stop);
+    limefan_service::signal::install(stop_for_signal);
+
+    let exit = watchdog.run(&config, &mut |config| restore_everything(cli, config, &logger), &|| {
+        stop.load(std::sync::atomic::Ordering::Relaxed)
+    });
+    logger.info(format!("看门狗退出：{}", exit.describe()));
+    if exit.code() == 0 { Ok(()) } else { Err(exit.describe().into()) }
+}
+
+/// 交还固件：打开后端，把配置里**全部启用的控制点**都交还一遍。
+///
+/// 多交还几个是安全的（`SetDefault()` 幂等），少交还一个就是风扇锁死 ——
+/// 所以这里不去猜"哪些被改过"，全部交还。
+fn restore_everything(cli: &Cli, config: &LimefanConfig, logger: &Logger) -> Result<(), String> {
+    let backend = resolve_backend(cli.backend, logger);
+    let mut hardware: Box<dyn Hardware> = match backend {
+        Backend::Fake => Box::new(MockHardware::for_config(config)),
+        Backend::Pawnio => {
+            let mut hardware = limefan_backend_pawnio::PawnioHardware::new();
+            hardware.open().map_err(|error| error.to_string())?;
+            Box::new(hardware)
+        }
+        Backend::Lhm => {
+            let executable = discover_executable().ok_or_else(missing_executable_hint)?;
+            let pipe = PipeName::new(&cli.sidecar_pipe).map_err(|error| error.to_string())?;
+            let (_process, hardware) =
+                SidecarProcess::start_if_needed(&executable, &pipe, Duration::from_secs(10))
+                    .map_err(|error| error.to_string())?;
+            // 子进程随看门狗一起退（`_process` 的 Drop 会关掉它）
+            Box::new(hardware)
+        }
+        Backend::Auto => unreachable!("resolve_backend 已经解析过了"),
+    };
+
+    let mut restored = 0usize;
+    let mut failures = Vec::new();
+    for control in &config.controls {
+        if !control.enabled {
+            continue;
+        }
+        match hardware.restore_default(&control.id) {
+            Ok(()) => restored += 1,
+            Err(error) => failures.push(format!("{}：{error}", control.id)),
+        }
+    }
+    logger.info(format!("交还了 {restored} 个控制点"));
+    if failures.is_empty() { Ok(()) } else { Err(failures.join("；")) }
+}
+
+/// 把 `--backend` 解析成具体后端（`auto` 走决策）。
+fn resolve_backend(backend: Backend, logger: &Logger) -> Backend {
+    match backend {
+        Backend::Auto => {
+            let decision = limefan_backend_pawnio::hardware::decide_backend();
+            logger.info(format!("--backend auto：{}（{}）", decision.choice.label(), decision.reason));
+            match decision.choice {
+                limefan_backend_pawnio::hardware::BackendChoice::Pawnio => Backend::Pawnio,
+                limefan_backend_pawnio::hardware::BackendChoice::Lhm => Backend::Lhm,
+            }
+        }
+        other => other,
+    }
 }
 
 /// 打开日志：`--log -` → 只到 stderr；`--log FILE` → 那个文件；省略 → 配置目录下。

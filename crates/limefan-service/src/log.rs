@@ -144,9 +144,17 @@ impl LogFile {
 }
 
 /// 日志的共享句柄。可以随便克隆，线程之间共享同一个文件。
+/// 保留多少条"最近的警告/错误"给 `status` 显示。
+pub const RECENT_CAPACITY: usize = 16;
+
 #[derive(Debug, Clone)]
 pub struct Logger {
     inner: Arc<Mutex<Option<LogFile>>>,
+    /// 最近的警告/错误（最新在后）。
+    ///
+    /// 为什么要有它：服务是**无窗口**进程，用户唯一的入口是 `limefan status`。
+    /// 日志文件在磁盘上、要手动去翻，而"最近出过什么问题"应当一眼看到。
+    recent: Arc<Mutex<std::collections::VecDeque<String>>>,
     echo: bool,
 }
 
@@ -157,25 +165,52 @@ impl Logger {
     /// 没人看，但也无害（会被丢弃）。
     pub fn to_file(path: impl AsRef<Path>, max_bytes: u64, keep: usize, echo: bool) -> io::Result<Self> {
         let file = LogFile::open(path, max_bytes, keep)?;
-        Ok(Self { inner: Arc::new(Mutex::new(Some(file))), echo })
+        Ok(Self {
+            inner: Arc::new(Mutex::new(Some(file))),
+            recent: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            echo,
+        })
     }
 
     /// 只输出到 stderr（测试 / 前台调试）。
     #[must_use]
     pub fn to_stderr() -> Self {
-        Self { inner: Arc::new(Mutex::new(None)), echo: true }
+        Self {
+            inner: Arc::new(Mutex::new(None)),
+            recent: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            echo: true,
+        }
     }
 
     /// 什么都不做（测试里想静音时用）。
     #[must_use]
     pub fn silent() -> Self {
-        Self { inner: Arc::new(Mutex::new(None)), echo: false }
+        Self {
+            inner: Arc::new(Mutex::new(None)),
+            recent: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+            echo: false,
+        }
+    }
+
+    /// 最近的警告/错误（最新在后）。
+    #[must_use]
+    pub fn recent(&self) -> Vec<String> {
+        self.recent.lock().map(|recent| recent.iter().cloned().collect()).unwrap_or_default()
     }
 
     pub fn log(&self, level: Level, message: impl AsRef<str>) {
         let message = message.as_ref();
         if self.echo {
             eprintln!("[{level:?}] {message}");
+        }
+        // 只有警告/错误进"最近"缓冲：信息级的是常规流水，不该挤掉真正要看的东西。
+        if matches!(level, Level::Warn | Level::Error)
+            && let Ok(mut recent) = self.recent.lock()
+        {
+            recent.push_back(message.to_string());
+            while recent.len() > RECENT_CAPACITY {
+                recent.pop_front();
+            }
         }
         if let Ok(mut guard) = self.inner.lock()
             && let Some(file) = guard.as_mut()
@@ -244,6 +279,24 @@ mod tests {
         // 最新的一行一定在主文件里
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("第 59 行"), "{text}");
+    }
+
+    #[test]
+    fn only_warnings_and_errors_are_kept_as_recent() {
+        let logger = Logger::silent();
+        logger.info("常规流水");
+        logger.warn("第一条警告");
+        logger.error("第一条错误");
+        let recent = logger.recent();
+        assert_eq!(recent, vec!["第一条警告".to_string(), "第一条错误".to_string()]);
+        // 环形：超出容量时丢最旧的
+        for index in 0..RECENT_CAPACITY + 5 {
+            logger.warn(format!("警告 {index}"));
+        }
+        let recent = logger.recent();
+        assert_eq!(recent.len(), RECENT_CAPACITY);
+        assert!(recent.last().unwrap().contains("警告 20"), "{recent:?}");
+        assert!(!recent.iter().any(|line| line.contains("第一条警告")), "最旧的应当被挤掉");
     }
 
     #[test]

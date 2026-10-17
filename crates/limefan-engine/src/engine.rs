@@ -218,6 +218,50 @@ impl Engine {
         Ok(engine)
     }
 
+    /// 重新枚举硬件：重建传感器/控制点清单与配对关系。
+    ///
+    /// 休眠恢复之后必须做一次 —— 睡眠期间驱动可能被卸载重载、GPU 可能被重新初始化，
+    /// 于是原来那批传感器 id 会失效。重建之后按 id 引用它们的曲线/控制点就又能用。
+    ///
+    /// **不动配置**：用户写的曲线与控制点原样保留，只是重新对照硬件。
+    /// 硬件上已经不存在的控制点会被复位成"未激活"，免得 tick 里对着一个不存在的
+    /// id 反复报错。返回这一趟发现的问题。
+    pub fn reenumerate(&mut self) -> Vec<String> {
+        self.inventory = crate::hardware::inventory_of(self.hardware.as_ref());
+        self.control_info = self.hardware.controls();
+        self.sensor_info = self.hardware.sensors();
+
+        self.control_paired_rpm.clear();
+        for control in &self.control_info {
+            if let Some(rpm) = &control.paired_rpm {
+                self.control_paired_rpm.insert(control.id.clone(), rpm.clone());
+            }
+        }
+        // 硬件上新增的控制点：补一个禁用条目（与构造时一致）
+        for info in &self.control_info {
+            if !self.controls.iter().any(|control| control.config().id == info.id) {
+                self.controls.push(ControlRuntime::new(ControlConfig {
+                    id: info.id.clone(),
+                    name: info.name.clone(),
+                    paired_rpm: info.paired_rpm.clone(),
+                    enabled: false,
+                    ..Default::default()
+                }));
+            }
+        }
+
+        let known: Vec<SensorId> = self.control_info.iter().map(|info| info.id.clone()).collect();
+        let mut dropped = Vec::new();
+        for control in &mut self.controls {
+            let id = control.config().id.clone();
+            if !known.contains(&id) {
+                control.deactivate();
+                dropped.push(format!("控制点 {id} 在硬件上已经不存在了"));
+            }
+        }
+        self.config.validate(&self.inventory).iter().map(ToString::to_string).chain(dropped).collect()
+    }
+
     /// 启动时收集到的配置问题（供 CLI / UI 展示）。
     #[must_use]
     pub fn config_issues(&self) -> &[String] {

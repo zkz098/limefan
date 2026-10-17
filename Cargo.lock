@@ -289,6 +289,7 @@ dependencies = [
  "limefan-ctl",
  "limefan-engine",
  "limefan-ipc",
+ "limefan-service",
  "serde_json",
  "tempfile",
 ]

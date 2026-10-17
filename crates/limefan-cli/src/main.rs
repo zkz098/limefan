@@ -126,6 +126,11 @@ enum Command {
         #[command(subcommand)]
         command: HardwareCommand,
     },
+    /// 管理开机自启（计划任务）。
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
     /// 引擎在跑吗？后端是谁？跑了多久？
     Status {
         #[command(flatten)]
@@ -162,6 +167,29 @@ enum Command {
         #[arg(long)]
         quiet: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceCommand {
+    /// 装成计划任务：登录时自动启动（最高权限，不再弹 UAC）。
+    Install {
+        /// 服务可执行文件；省略则找与本程序同目录的 `limefan-service`。
+        #[arg(long, value_name = "FILE")]
+        executable: Option<PathBuf>,
+        /// 登录后延迟多少秒再启动（避开登录时各家驱动抢硬件的高峰）。
+        #[arg(long, default_value_t = 30)]
+        delay_seconds: u64,
+        /// 只打印将要做什么，不改系统。
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 删掉计划任务。
+    Uninstall {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 装了吗？
+    Status,
 }
 
 #[derive(Debug, Subcommand)]
@@ -407,6 +435,7 @@ fn run(cli: Cli) -> AnyResult {
         Command::Validate(source) => validate(&store, &source),
         Command::Show(source) => show(&store, &source),
         Command::ListSensors(source) => list_sensors(&store, &source),
+        Command::Service { command } => service_command(&ctl, command),
         Command::Status { source } => status(&ctl, &store, &source),
         Command::Hardware { command } => hardware(&sidecar, engine.as_mut(), &store, command),
         Command::Sim { source, backend, apply, ticks, script, loops, format } => sim(
@@ -430,6 +459,121 @@ fn run(cli: Cli) -> AnyResult {
             CalibrateRequest { id, all, yes, fast, save, profile, backend, interval_ms, quiet },
         ),
     }
+}
+
+// ------------------------------------------------------------------ service
+
+/// 开机自启的管理（计划任务）。
+///
+/// 为什么是计划任务而不是 Windows 服务：见 `docs/m2-plan.md` §1.2 ——
+/// 计划任务以"当前用户 + 最高权限"运行，于是管道天然按用户隔离、
+/// 配置还在 `%APPDATA%`、登录时授权一次之后不再弹 UAC。
+fn service_command(ctl: &CtlSettings, command: ServiceCommand) -> AnyResult {
+    use limefan_service::task;
+
+    if !task::is_supported() {
+        return Err("计划任务只在 Windows 上有。这个平台上要常驻就自己跑：\n\
+              limefan-service --daemon\n\
+              （或者用 systemd / launchd 包一层）"
+            .into());
+    }
+
+    match command {
+        ServiceCommand::Status => {
+            let task = current_task(None, 30)?;
+            if task::is_installed(&task) {
+                println!("开机自启：已装");
+                println!("  {}", task.describe());
+            } else {
+                println!("开机自启：没装");
+                println!("  装它：limefan service install");
+            }
+            println!();
+            println!("引擎现在在跑吗？");
+            if ctl.connect().is_some() {
+                println!("  在跑（`limefan status` 看详情）");
+            } else {
+                println!("  没在跑");
+            }
+            Ok(())
+        }
+        ServiceCommand::Install { executable, delay_seconds, dry_run } => {
+            let mut task = current_task(executable, delay_seconds)?;
+            task.delay = Duration::from_secs(delay_seconds);
+            if dry_run {
+                println!("将要装一个计划任务：");
+                println!("  名字      {}", task.name);
+                println!("  启动      {}", task.command_line());
+                println!("  触发      登录时（延迟 {} 秒）", delay_seconds);
+                println!(
+                    "  权限      {}",
+                    if task.highest_privileges { "最高（写风扇寄存器必须）" } else { "普通" }
+                );
+                println!();
+                println!("实际会执行的命令：");
+                println!("  schtasks {}", task.create_args().join(" "));
+                println!();
+                println!("确认无误后去掉 --dry-run。");
+                return Ok(());
+            }
+            let output = task::install(&task).map_err(|error| {
+                format!(
+                    "装计划任务失败：{error}\n\
+                     常见原因：没有以管理员身份运行（装计划任务需要管理员）。"
+                )
+            })?;
+            if !output.is_empty() {
+                println!("{output}");
+            }
+            println!("已装：{}", task.describe());
+            println!("下次登录时会自动开始控制（最高权限，不再弹 UAC）。");
+            println!();
+            println!("现在就想起？跑 `limefan-service --daemon`，或等一下重新登录。");
+            Ok(())
+        }
+        ServiceCommand::Uninstall { dry_run } => {
+            let task = current_task(None, 30)?;
+            if dry_run {
+                println!("将要删除计划任务 {}", task.name);
+                println!("  schtasks {}", task.delete_args().join(" "));
+                return Ok(());
+            }
+            if !task::is_installed(&task) {
+                println!("没有装过（{}），不用删。", task.name);
+                return Ok(());
+            }
+            let output = task::uninstall(&task)
+                .map_err(|error| format!("删计划任务失败：{error}\n（删计划任务需要管理员）"))?;
+            if !output.is_empty() {
+                println!("{output}");
+            }
+            println!("已删除计划任务 {}。", task.name);
+            println!("（正在跑的服务不会因此停下；要停就关掉那个窗口或结束进程。）");
+            Ok(())
+        }
+    }
+}
+
+/// 构造"要装的那个任务"。
+fn current_task(
+    executable: Option<PathBuf>,
+    _delay_seconds: u64,
+) -> Result<limefan_service::TaskDefinition, Box<dyn std::error::Error>> {
+    let executable = match executable {
+        Some(path) => path,
+        None => limefan_service::task::discover_service_executable().ok_or_else(|| {
+            format!(
+                "找不到服务可执行文件（{}）。它应当和本程序在同一个目录；\
+                 也可以用 --executable 指定。",
+                limefan_service::task::describe_expected_executable()
+            )
+        })?,
+    };
+    if !executable.is_file() {
+        return Err(format!("{} 不存在", executable.display()).into());
+    }
+    // 服务自己会发现默认配置目录，所以任务里不需要 --config-dir
+    Ok(limefan_service::TaskDefinition::for_service(executable, vec!["--daemon".to_string()]))
 }
 
 // ------------------------------------------------------------------- status

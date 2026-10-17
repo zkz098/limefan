@@ -60,11 +60,25 @@ struct Recorder {
     /// 还剩几次 refresh 就 panic（`None` = 永不 panic）。
     refresh_left: Option<u32>,
     restores: Arc<Mutex<Vec<String>>>,
+    /// 设备可用吗（`false` = 模拟"驱动没装/没提权"）。
+    device_ready: bool,
+    /// 前几次 refresh 直接失败（模拟"后端连不上"）。
+    fail_refresh: u32,
 }
 
 impl Recorder {
     fn new(inner: MockHardware, panic_after: Option<u32>, restores: Arc<Mutex<Vec<String>>>) -> Self {
-        Self { inner, refresh_left: panic_after, restores }
+        Self { inner, refresh_left: panic_after, restores, device_ready: true, fail_refresh: 0 }
+    }
+
+    fn unusable(mut self) -> Self {
+        self.device_ready = false;
+        self
+    }
+
+    fn failing(mut self, times: u32) -> Self {
+        self.fail_refresh = times;
+        self
     }
 }
 
@@ -84,7 +98,15 @@ impl Hardware for Recorder {
     fn controls(&self) -> Vec<ControlInfo> {
         self.inner.controls()
     }
+    fn device_ready(&self) -> bool {
+        self.device_ready
+    }
+
     fn refresh(&mut self) -> Result<HwSnapshot, HwError> {
+        if self.fail_refresh > 0 {
+            self.fail_refresh -= 1;
+            return Err(HwError::Backend("测试：后端连不上".into()));
+        }
         if let Some(left) = self.refresh_left.as_mut() {
             *left = left.saturating_sub(1);
             if *left == 0 {
@@ -329,6 +351,118 @@ fn max_ticks_stops_the_service_on_its_own() {
     service.wait();
     assert!(service.ticks() >= 6, "应当跑满 6 个 tick：{}", service.ticks());
     assert!(!restores.lock().unwrap().is_empty(), "收摊时应当交还控制权");
+}
+
+/// 休眠恢复：一拍离上一拍太远 → 重新枚举硬件。
+///
+/// 真机上是"睡了 8 小时醒来"；这里把判据（`resume_gap`）调到几十毫秒，
+/// 于是能在测试里验它 —— 否则验这一条要真等 30 秒。
+#[test]
+fn a_long_gap_between_ticks_triggers_a_reenumerate() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::open(dir.path().join("limefan"));
+    let config = enabled_config();
+    let engine = Engine::new(Box::new(MockHardware::for_config(&config)), config).unwrap();
+    let mut options = ServiceOptions::new(unique_test_pipe("resume"));
+    options.tick = Duration::from_millis(5);
+    // 判据调成 1 ms：每一拍之间都"像刚睡醒"
+    options.resume_gap = Duration::from_millis(1);
+    options.max_ticks = 4;
+    let mut service = Service::new(engine, options, Logger::silent(), None);
+    service.start(store).unwrap();
+    service.wait();
+    // 它没崩、跑满了 tick，就说明重新枚举这条路是通的
+    assert!(service.ticks() >= 4, "{}", service.ticks());
+    let engine = service.engine().lock().unwrap();
+    // 重新枚举之后控制点清单仍然完整（配置没被动过）
+    assert_eq!(engine.controls_info().len(), 2, "重新枚举不该丢控制点");
+    assert!(!engine.sensors().is_empty(), "重新枚举之后应当仍有传感器");
+}
+
+/// 设备不可用（没装驱动/没提权）时**不该反复重启** —— 那只会把同一句警告刷五遍。
+#[test]
+fn an_unusable_device_stops_the_supervisor_from_restarting() {
+    let spawns = Arc::new(AtomicU32::new(0));
+    let counter = Arc::clone(&spawns);
+    let alive = Arc::new(AtomicBool::new(true));
+    let spawn_alive = Arc::clone(&alive);
+    let supervisor = Supervisor::with_policy(
+        Box::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            spawn_alive.store(true, Ordering::Relaxed);
+            Ok(Box::new(FakeChild { alive: Arc::clone(&spawn_alive) }) as Box<dyn ChildProcess>)
+        }),
+        fast_policy(),
+        Instant::now(),
+    );
+    let config = enabled_config();
+    // 设备不可用的后端
+    let hardware: Box<dyn Hardware> = Box::new(
+        Recorder::new(MockHardware::for_config(&config), None, Arc::new(Mutex::new(Vec::new()))).unusable(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::open(dir.path().join("limefan"));
+    let engine = Engine::new(hardware, config).unwrap();
+    let mut options = ServiceOptions::new(unique_test_pipe("unusable"));
+    options.tick = Duration::from_millis(5);
+    let mut service = Service::new(engine, options, Logger::silent(), Some(supervisor));
+    service.start(store).unwrap();
+
+    // 先等第一次启动完成 —— spawn 闭包会把 alive 置回 true，所以必须先等它跑过
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && spawns.load(Ordering::Relaxed) < 1 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(spawns.load(Ordering::Relaxed) >= 1, "监督者应当先启动一次");
+
+    // 杀掉子进程 → 重启一次 → 发现设备不可用 → 不再重启
+    alive.store(false, Ordering::Relaxed);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && spawns.load(Ordering::Relaxed) < 2 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let after_detection = spawns.load(Ordering::Relaxed);
+    assert!(after_detection >= 2, "应当至少重启过一次：{after_detection}");
+    // 再等一段：不该继续重启
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(spawns.load(Ordering::Relaxed), after_detection, "设备不可用时不该继续重启");
+    service.stop();
+}
+
+/// 引擎报的问题要出现在 `status` 的提示里 —— 服务是无窗口进程，那是用户唯一的入口。
+#[test]
+fn engine_problems_reach_the_status_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ProfileStore::open(dir.path().join("limefan"));
+    let config = enabled_config();
+    // 一直失败：引擎每 tick 都会记下"硬件采样失败"，而且连续 5 次之后会降级并
+    // 交还固件 —— 这两件事都应当出现在 `status` 里。
+    let hardware: Box<dyn Hardware> = Box::new(
+        Recorder::new(MockHardware::for_config(&config), None, Arc::new(Mutex::new(Vec::new())))
+            .failing(10_000),
+    );
+    let engine = Engine::new(hardware, config).unwrap();
+    let mut options = ServiceOptions::new(unique_test_pipe("errors"));
+    options.tick = Duration::from_millis(5);
+    let mut service = Service::new(engine, options, Logger::silent(), None);
+    service.start(store).unwrap();
+
+    let pipe = service.pipe().clone();
+    let mut client =
+        connect_with_retry(&pipe, Duration::from_secs(2), 20, Duration::from_millis(20)).expect("连接控制面");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut seen = false;
+    while Instant::now() < deadline {
+        if let Ok(status) = client.status()
+            && status.warnings.iter().any(|warning| warning.contains("最近的问题"))
+        {
+            seen = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(seen, "引擎报的问题应当出现在 status.warnings 里");
+    service.stop();
 }
 
 #[test]
