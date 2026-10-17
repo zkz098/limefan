@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/limefan-core",
+    "crates/limefan-engine",
+    "crates/limefan-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/limefan/limefan"
+authors = ["The limefan contributors"]
+description = "Fan control for Windows: open source, non-elevated UI on top of a privileged service."
+categories = ["hardware-support", "gui"]
+keywords = ["fan", "pwm", "superio", "cooling", "windows"]
+
+[workspace.dependencies]
+limefan-core = { path = "crates/limefan-core", version = "0.1.0" }
+limefan-engine = { path = "crates/limefan-engine", version = "0.1.0" }
+
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+clap = { version = "4.5", features = ["derive"] }
+proptest = "1.6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[profile.dev.package."*"]
+opt-level = 2

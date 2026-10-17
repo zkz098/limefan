@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "limefan-cli"
+description = "limefan 命令行工具：传感器枚举、配置校验、控制环模拟"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "limefan"
+path = "src/main.rs"
+
+[dependencies]
+limefan-core = { workspace = true }
+limefan-engine = { workspace = true }
+clap = { workspace = true }
+serde_json = { workspace = true }

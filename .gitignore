@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+*.pdb
+/limefan.json
+/limefan.*.json
+/.idea
+/.vscode
+*.snap.new

@@ -1,0 +1,76 @@
+limefan — third-party notices, licensing notes and clean-room statement
+======================================================================
+
+1. Project license
+------------------
+limefan is distributed under the GNU General Public License, version 3 or
+any later version (GPL-3.0-or-later).  See LICENSE for the full text.
+
+SPDX-License-Identifier: GPL-3.0-or-later
+
+
+2. Why "or later"
+-----------------
+PawnIO (https://github.com/namazso/PawnIO), the signed kernel driver that
+limefan uses to perform port I/O and Super-I/O register access on Windows,
+is licensed GPL-2.0-or-later with a special exception that permits combining
+it with independent modules that communicate with it solely through the
+device IO control interface.  Choosing GPL-3.0-or-later keeps limefan
+license-compatible with PawnIO while remaining compatible with the rest of
+our dependency set.
+
+limefan does NOT bundle or redistribute PawnIO.  It dynamically loads the
+system-installed PawnIOLib.dll and issues IOCTLs through it.  Users install
+PawnIO themselves; the installer may offer to run the official PawnIO
+installer after asking for explicit consent.
+
+
+3. Third-party components
+-------------------------
+* Slint (https://slint.dev) — used under the GNU GPLv3 option of its
+  tri-license.  Because limefan itself is GPL-3.0, the Slint royalty-free
+  attribution requirements do not apply.
+
+* LibreHardwareMonitor (https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)
+  — MPL-2.0.  Used as a separate process (the `lhm-sidecar`) over a named
+  pipe, never linked into limefan.  MPL-2.0 is compatible with the GPLv3.
+
+* PawnIO modules (LpcIO, LpcACPIEC, IntelMSR, RyzenSMU, Smbus*, ...) from
+  https://github.com/namazso/PawnIO.Modules — GPL-2.0-or-later.
+
+* NVIDIA NVAPI and AMD ADLX are proprietary vendor SDKs.  limefan loads the
+  vendor-supplied runtime DLLs (nvapi64.dll, ADLX) from the installed GPU
+  driver at runtime and does not redistribute them.
+
+* Rust crate dependencies: see `cargo deny check licenses` (deny.toml), which
+  is part of CI.  Only permissive licenses (MIT, Apache-2.0, ISC, BSD,
+  Zlib, MPL-2.0) and GPL-compatible copyleft licenses are allowed.
+
+* The `fancontrol-rs` project (https://github.com/Leyukaka/fancontrol-rs,
+  Apache-2.0) was studied as prior art.  Any code derived from it must be
+  marked in the file header and this notice updated accordingly.
+  Apache-2.0 is compatible with GPLv3 (one-way), and its NOTICE obligations
+  are satisfied by keeping this file up to date.
+
+
+4. Clean-room statement
+-----------------------
+"Fan Control" by Rem0o (https://github.com/Rem0o/FanControl.Releases) is
+closed-source freeware.  Its published binaries were analyzed (see
+docs/fancontrol-internals.md and tools/decompile-fancontrol.sh) purely to
+derive a *behavioural specification*: which control parameters exist, what
+they mean, and how users expect them to behave.  This is required so that
+users can migrate to limefan with predictable results, and so that our
+configuration importer can read their existing profiles.
+
+limefan contains no code, comments, string literals, identifiers or other
+copyrightable expression taken from that binary.  The control semantics that
+limefan implements are functional specifications, independently expressed in
+docs/control-semantics.md and encoded as tests in
+crates/limefan-core/tests/.  No reverse-engineered artifact is distributed
+with limefan; the analysis script only downloads material from the vendor's
+own public release channel at the user's request.
+
+"Fan Control" and "FanControl" are names of a third-party product and are
+used here only for factual, nominative reference.  limefan is not affiliated
+with, endorsed by, or derived from that product.
