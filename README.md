@@ -122,6 +122,7 @@ step_down = 8.0
 | 文档 | 内容 |
 |---|---|
 | [`docs/control-semantics.md`](docs/control-semantics.md) | **控制语义规格**（编号 C-xx，与测试一一对应） |
+| [`docs/configuration.md`](docs/configuration.md) | TOML 配置格式、字段速查、版本迁移与多配置档 |
 | [`docs/architecture.md`](docs/architecture.md) | 分层、进程/线程模型、数据流、错误处理原则 |
 | [`docs/implementation-plan.md`](docs/implementation-plan.md) | 里程碑、工作分解、依赖清单、风险登记册 |
 | [`docs/fancontrol-internals.md`](docs/fancontrol-internals.md) | 对标实现的内部机制分析（仅用于行为规格研究） |
