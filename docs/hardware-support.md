@@ -19,7 +19,7 @@
 
 | 主板 | 芯片 | 温度 | 转速 | PWM 控制 | 自动校准 | 验证者 / 日期 |
 |---|---|---|---|---|---|---|
-| ASUS ROG STRIX B850-G GAMING WIFI S | Nuvoton **NCT6701D** | ✅ 6 个 | ✅ 7 个 | ✅ 7 个 | — | 2026-10，AM5 / Ryzen 7 9700X |
+| ASUS ROG STRIX B850-G GAMING WIFI S | Nuvoton **NCT6701D** | ✅ 6 个 | ✅ 7 个 | ✅ 7 个 | ✅ | 2026-10，AM5 / Ryzen 7 9700X |
 
 ### 这台机器上的具体情况
 
@@ -36,6 +36,40 @@ GPU         /gpu-nvidia/0/{control/1,fan/1,temperature/0,3}
             /gpu-amd/0/temperature/4
 ```
 
+### 实测读数（2026-10，空闲状态）
+
+```
+温度  /amdcpu/0/temperature/2   58.0 °C     CPU Tctl/Tdie
+      /amdcpu/0/temperature/3   54.6 °C     CCD1
+      /lpc/nct6701d/0/temperature/1   40.5 °C   ← adopt 挑中的"主板"
+      /lpc/nct6701d/0/temperature/2   38.0 °C
+      /lpc/nct6701d/0/temperature/3    3.0 °C   ← 没接的传感器
+      /lpc/nct6701d/0/temperature/4    6.0 °C   ← 没接的传感器
+      /lpc/nct6701d/0/temperature/5   18.0 °C
+      /lpc/nct6701d/0/temperature/6   26.0 °C
+      /memory/dimm/{1,3}/temperature/0  40.8 / 39.5 °C   ← 真实的内存温度
+      /memory/dimm/{1,3}/temperature/{1..5}  0.2 / 0.0 / 55.0 / 0.0 / 85.0
+                                              ← 上限/分辨率寄存器，**不是温度**
+转速  /lpc/nct6701d/0/fan/0..3   1013 / 1032 / 593 / 782 rpm
+      /lpc/nct6701d/0/fan/4,5     0 rpm（没接）
+      /lpc/nct6701d/0/fan/6       2807 rpm（水冷泵或 CPU 风扇）
+占空比（BIOS Q-Fan 当时的设置）
+      control/0..3 = 30%，control/4,5 = 60%，control/6 = 96%
+```
+
+**实测控制效果**（`sim --backend lhm --apply --ticks 10`）：
+
+```
+tick  曲线输入   曲线                    Fan #1        Fan #2        ...   Fan #7
+   1  85.0    Board=37 CPU=28 Case=37  37%→33%/1069  36%→28%/602  ...  85%→93%/2744
+   4  85.0    ...                     37%→36%/1069  37%→36%/602  ...  61%→69%/2744
+  10  85.0    ...                     37%→36%/1106  37%→36%/602  ...  37%→36%/2668
+```
+
+* 目标值一步到位（首次以硬件读数为起点），步进限幅生效（BIOS 原本 96% → 每 tick -8%）；
+* 转速跟着占空比变化，`Fan #7` 从 2744 降到 2668 rpm；
+* 退出时控制权交还固件（占空比读回"读不到"）。
+
 **已知限制**
 
 * **温度传感器只有通用名字**（`Temperature #1`…`#6`）。LHM 的主板表里没有这块板子，
@@ -45,6 +79,10 @@ GPU         /gpu-nvidia/0/{control/1,fan/1,temperature/0,3}
   被激活，不影响使用 —— CPU 温度走 AMD SMU 那条路。
 * 显卡风扇控制点**默认不由 `hardware adopt` 启用**：显卡通路（NVAPI/ADLX）与主板
   完全不同，有各自的最小占空比与 0-RPM 交还逻辑，还没在真机上验证。
+* `adopt` 会把**全部**主板风扇绑到同一条曲线。这台机器上 `fan/6` 是 2807 rpm
+  （水冷泵或 CPU 风扇），被拉到 37% 可能不合适 —— 生成配置后要按实际接线改。
+* `fan/4`、`fan/5` 没接风扇（0 rpm）。`adopt` 仍然会给它们建控制点，
+  写进去也无害（芯片上那些通道本来就是空的）。
 
 ### 排查过的两个坑（都记在 `docs/implementation-plan.md` §9.5）
 

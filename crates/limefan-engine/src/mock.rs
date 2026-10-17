@@ -140,6 +140,10 @@ impl MockHardware {
         // 能真正走完"逐步降速 → 停转 → 找启动点"那条路径。
         for control in &config.controls {
             hw.ensure_control(&control.id, control.paired_rpm.as_deref());
+            // 用配置里的名字，`sim` 的表格里才认得出来
+            if !control.name.is_empty() {
+                hw.set_name(&control.id, &control.name);
+            }
             if control.calibration.len() >= 2 {
                 hw.set_fan_map(
                     &control.id,
@@ -169,6 +173,11 @@ impl MockHardware {
         if !self.temps.contains_key(id) {
             self.add_temperature(id, id, value);
         }
+    }
+
+    /// 改一个传感器的显示名（`sim` 的表格里用得到）。
+    pub fn set_name(&mut self, id: &str, name: &str) {
+        self.names.insert(id.into(), name.into());
     }
 
     /// 没有该控制点时补一个（已有则保留）。

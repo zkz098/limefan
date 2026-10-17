@@ -1246,9 +1246,10 @@ fn sim(
                 let text = std::fs::read_to_string(path)?;
                 hardware.set_script(parse_script(&text, &default_sensor), loops);
             }
+            let inputs = curve_inputs(&resolved.config);
             let mut engine = Engine::new(Box::new(hardware), resolved.config)?;
             print_issues(&engine);
-            drive(&mut engine, ticks, format)
+            drive(&mut engine, ticks, format, &inputs)
         }
         Backend::Lhm => {
             if script_path.is_some() {
@@ -1258,16 +1259,17 @@ fn sim(
             // sidecar 是我们拉起来的话，得让它活到引擎用完为止。
             let _process_guard = session.process;
             let hardware = session.hardware;
+            let inputs = curve_inputs(&resolved.config);
             if apply {
                 eprintln!("⚠ --apply：开始真实控制（退出时会把控制权交还固件）");
                 let mut engine = Engine::new(Box::new(hardware), resolved.config)?;
                 print_issues(&engine);
-                drive(&mut engine, ticks, format)
+                drive(&mut engine, ticks, format, &inputs)
             } else {
                 eprintln!("（空跑模式：算出并打印，但不写寄存器。加 --apply 才真的控。）");
                 let mut engine = Engine::new(Box::new(DryRunHardware::new(hardware)), resolved.config)?;
                 print_issues(&engine);
-                drive(&mut engine, ticks, format)?;
+                drive(&mut engine, ticks, format, &inputs)?;
                 println!();
                 println!("空跑结束：没有写入任何寄存器。加 --apply 才会真的写。");
                 Ok(())
@@ -1282,20 +1284,52 @@ fn print_issues(engine: &Engine) {
     }
 }
 
-fn drive(engine: &mut Engine, ticks: u64, format: OutputFormat) -> AnyResult {
-    let control_labels: Vec<String> =
-        engine.controls_info().iter().map(|control| control_label(&control.id)).collect();
+/// 曲线真正读的那些温度源。
+///
+/// 表格里的"曲线输入"一列必须只统计它们：一台机器上还有内存条的上限寄存器
+/// （`Thermal Sensor Critical High Limit` = 85 °C）、未接的温度传感器（3 °C）……
+/// 把它们算进来会让这一列毫无意义 —— 真机上第一跑就显示成 85.0。
+fn curve_inputs(config: &LimefanConfig) -> std::collections::BTreeSet<String> {
+    config
+        .curves
+        .iter()
+        .filter_map(|curve| curve.config.temperature_source().cloned())
+        .chain(config.custom_sensors.iter().map(|sensor| sensor.name.clone()))
+        .collect()
+}
+
+fn drive(
+    engine: &mut Engine,
+    ticks: u64,
+    format: OutputFormat,
+    inputs: &std::collections::BTreeSet<String>,
+) -> AnyResult {
+    // 只显示启用了的控制点：这张表说的是"控制环在做什么"，
+    // 未启用的（例如 adopt 默认跳过的显卡风扇）出现在这里只会让人困惑。
+    //
+    // "是否启用"取自配置而不是快照：快照在第一个 tick 之前是空的，
+    // 用它判断会把所有控制点都过滤掉（真机上第一跑就是空表）。
+    let enabled_ids: std::collections::BTreeSet<String> = engine
+        .config()
+        .controls
+        .iter()
+        .filter(|control| control.enabled)
+        .map(|control| control.id.clone())
+        .collect();
+    let active: Vec<limefan_engine::ControlInfo> =
+        engine.controls_info().iter().filter(|control| enabled_ids.contains(&control.id)).cloned().collect();
+    let active_ids: std::collections::BTreeSet<&str> =
+        active.iter().map(|control| control.id.as_str()).collect();
+    let labels = control_labels(&active);
+    let hidden = engine.controls_info().len().saturating_sub(active.len());
 
     match format {
         OutputFormat::Table => {
-            println!(
-                "{:>4}  {:<8} {:<26} {}",
-                "tick",
-                "最高温度",
-                "曲线（名字=输出）",
-                control_labels.join("   ")
-            );
+            println!("{:>4}  {:<8} {:<26} {}", "tick", "曲线输入", "曲线（名字=输出）", labels.join("   "));
             println!("{}", "-".repeat(100));
+            if hidden > 0 {
+                println!("（另有 {hidden} 个未启用的控制点没有显示）");
+            }
         }
         OutputFormat::Csv => println!("tick,temps,curves,controls"),
         OutputFormat::Json => {}
@@ -1306,8 +1340,9 @@ fn drive(engine: &mut Engine, ticks: u64, format: OutputFormat) -> AnyResult {
         let snapshot = engine.tick();
         let temperature = snapshot
             .temps
-            .values()
-            .filter_map(|value| value.filter(|v| v.is_finite()))
+            .iter()
+            .filter(|(id, _)| inputs.is_empty() || inputs.contains(*id))
+            .filter_map(|(_, value)| value.filter(|v| v.is_finite()))
             .fold(f32::NAN, f32::max);
         let curves = snapshot
             .curves
@@ -1321,6 +1356,7 @@ fn drive(engine: &mut Engine, ticks: u64, format: OutputFormat) -> AnyResult {
                 let controls = snapshot
                     .controls
                     .iter()
+                    .filter(|control| active_ids.contains(control.id.as_str()))
                     .map(|control| {
                         let command = control.command.map_or("—".into(), |v| format!("{v:.0}%"));
                         let hardware = control.hardware_percent.map_or("—".into(), |v| format!("{v:.0}%"));
@@ -1359,6 +1395,7 @@ fn drive(engine: &mut Engine, ticks: u64, format: OutputFormat) -> AnyResult {
                 let controls = snapshot
                     .controls
                     .iter()
+                    .filter(|control| active_ids.contains(control.id.as_str()))
                     .map(|control| {
                         format!(
                             "{}={}",
@@ -1407,9 +1444,26 @@ fn drive(engine: &mut Engine, ticks: u64, format: OutputFormat) -> AnyResult {
     Ok(())
 }
 
-/// 表格里的短名字：用控制点 id 的最后一段（`/lpc/nct6687d/control/0` → `ctl0`）。
-fn control_label(id: &str) -> String {
-    format!("ctl{}", id.rsplit('/').next().unwrap_or(id))
+/// 表格里的控制点列名。
+///
+/// 用**名字**而不是 id 尾段：`/gpu-nvidia/0/control/1` 与
+/// `/lpc/nct6701d/0/control/1` 的尾段都是 `ctl1`，真机上第一跑就撞了。
+/// 名字仍然可能重复（用户改过名、厂商给同一个名字），所以再加一次去重。
+fn control_labels(controls: &[limefan_engine::ControlInfo]) -> Vec<String> {
+    let mut seen: BTreeMap<String, u32> = BTreeMap::new();
+    controls
+        .iter()
+        .map(|control| {
+            let base = if control.name.is_empty() {
+                control.id.rsplit('/').next().unwrap_or(&control.id).to_string()
+            } else {
+                control.name.clone()
+            };
+            let count = seen.entry(base.clone()).or_insert(0);
+            *count += 1;
+            if *count > 1 { format!("{base}#{count}") } else { base }
+        })
+        .collect()
 }
 
 /// 找一个"默认温度源"：脚本里只写一个数字时作用在它上面。
@@ -1510,10 +1564,67 @@ mod tests {
         assert_eq!(default_temperature_source(&LimefanConfig::empty()), "/cpu/temperature/0");
     }
 
+    fn control_info(id: &str, name: &str) -> limefan_engine::ControlInfo {
+        limefan_engine::ControlInfo {
+            id: id.into(),
+            name: name.into(),
+            origin: "测试硬件".into(),
+            paired_rpm: None,
+            supports_restore: true,
+        }
+    }
+
     #[test]
-    fn control_label_uses_the_last_id_segment() {
-        assert_eq!(control_label("/lpc/nct6687d/control/0"), "ctl0");
-        assert_eq!(control_label("bare"), "ctlbare");
+    fn control_labels_prefer_names_and_never_collide() {
+        let controls = vec![
+            control_info("/gpu-nvidia/0/control/1", "GPU Fan"),
+            control_info("/lpc/nct6701d/0/control/0", "Fan #1"),
+            control_info("/lpc/nct6701d/0/control/1", "Fan #2"),
+        ];
+        assert_eq!(control_labels(&controls), vec!["GPU Fan", "Fan #1", "Fan #2"]);
+    }
+
+    #[test]
+    fn control_labels_disambiguate_duplicate_names() {
+        // 真机上撞过的是 id 尾段（两个 ctl1），名字也可能撞
+        let controls = vec![
+            control_info("/a/control/0", "Fan"),
+            control_info("/b/control/0", "Fan"),
+            control_info("/c/control/0", ""),
+        ];
+        assert_eq!(control_labels(&controls), vec!["Fan", "Fan#2", "0"]);
+    }
+
+    #[test]
+    fn curve_inputs_only_lists_what_the_curves_read() {
+        let config = LimefanConfig {
+            curves: vec![
+                limefan_config::CurveEntry::new(
+                    "CPU",
+                    limefan_core::CurveConfig::Graph(limefan_core::GraphConfig {
+                        points: vec![
+                            limefan_core::CurvePoint::new(40.0, 20.0),
+                            limefan_core::CurvePoint::new(80.0, 100.0),
+                        ],
+                        temperature_source: "/amdcpu/0/temperature/2".into(),
+                        ..Default::default()
+                    }),
+                ),
+                limefan_config::CurveEntry::new(
+                    "Case",
+                    limefan_core::CurveConfig::Mix(limefan_core::MixConfig {
+                        function: limefan_core::MixFunction::Max,
+                        curves: vec!["CPU".into()],
+                    }),
+                ),
+            ],
+            ..Default::default()
+        };
+        let inputs = curve_inputs(&config);
+        assert_eq!(inputs.len(), 1);
+        assert!(inputs.contains("/amdcpu/0/temperature/2"));
+        // 内存条的上限寄存器、未接的温度传感器都不该被算进来
+        assert!(!inputs.contains("/memory/dimm/1/temperature/5"));
     }
 
     #[test]
