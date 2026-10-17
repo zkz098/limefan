@@ -83,7 +83,10 @@ pub enum LpcError {
     #[error("槽 {slot} 上没有芯片（芯片 ID 读到 {id:#04X}）")]
     NoChip { slot: u8, id: u8 },
 
-    #[error("运行时基址无效：0x60 = {base:#06X}，0x64 = {alternate:#06X}")]
+    #[error(
+        "运行时基址无效：0x60 = {base:#06X}，0x64 = {alternate:#06X}{hint}",
+        hint = invalid_base_hint(*base, *alternate)
+    )]
     InvalidBase { base: u16, alternate: u16 },
 
     #[error("芯片不是 Nuvoton（厂商标识 {0:#06X}）")]
@@ -91,6 +94,20 @@ pub enum LpcError {
 
     #[error("ISA 总线被别的程序占着：{0}")]
     Busy(String),
+}
+
+/// 基址读不出来时，给一条"最可能的原因"。
+///
+/// 读到 `0xFFFF`（全 1）几乎总是"读错了逻辑设备"或"没进配置模式"，
+/// 而不是"这块板子真的没有硬件监控" —— 前者能查，后者只能换后端。
+fn invalid_base_hint(base: u16, alternate: u16) -> &'static str {
+    if base == 0xFFFF && alternate == 0xFFFF {
+        "\n  读到全 1 通常意味着：没有选中硬件监控逻辑设备（LDN 0x0B），\
+         或者没有进入配置模式。注意 `find_bars` 会把 LDN 留在 0xFE 上，\
+         之后必须重新选 LDN。"
+    } else {
+        ""
+    }
 }
 
 /// 配置端口：槽 0 = 0x2E，槽 1 = 0x4E。
@@ -186,6 +203,17 @@ impl Lpc {
     }
 
     fn initialize(&mut self, chip_id: u8, revision: u8) -> Result<(), LpcError> {
+        // **顺序不能改**：BAR 发现必须排在"选逻辑设备"之前。
+        //
+        // `LpcIO` 模块的 `find_bars` 会遍历 LDN 0..0xFE 来找每个逻辑设备的基址，
+        // 遍历完**把 LDN 留在 0xFE** 上。所以：
+        //
+        //   find_bars() → 0xFE    ← 这时候读 0x60 读到的是 0xFE 那个设备的寄存器（0xFFFF）
+        //   select_ldn(0x0B) → 0x0B  ← 必须重新选回来，才能读硬件监控的基址
+        //
+        // 真机上第一次跑就是这里栽的：0x60 与 0x64 都读到 0xFFFF。
+        self.bus.find_bars()?;
+
         // 选硬件监控逻辑设备，并确保它是激活的。
         self.select_ldn(HARDWARE_MONITOR_LDN)?;
         // NCT6701D 的固件可能把硬件监控逻辑设备关着（真机驱动的判据）。
@@ -196,17 +224,20 @@ impl Lpc {
             self.warnings.push("硬件监控逻辑设备原本是关着的，已打开".into());
         }
 
-        // BAR 发现：模块内部会自己读一次芯片 ID 确认配置模式还开着。
-        self.bus.find_bars()?;
-
         // 基址读两次，两次一致才认为稳定。
+        //
+        // 中间那 1 ms 不是可有可无的：连着读两次会拿到同一个**残值**，
+        // "两次一致"就变成了永远成立的空检查。真机驱动这里也是 `Thread.Sleep(1)`。
+        // 只在初始化时睡一次，不在控制环里。
         let address = self.read_word(reg::BASE_ADDRESS)?;
+        std::thread::sleep(Duration::from_millis(1));
         let verify = self.read_word(reg::BASE_ADDRESS)?;
         let mut base = address;
         let mut alternate = address;
         if address == verify && invalid_runtime_base(address) {
             // D8 家族（含 NCT6701D）可能只从备用地址对暴露运行时基址。
             alternate = self.read_word(reg::ALTERNATE_BASE_ADDRESS)?;
+            std::thread::sleep(Duration::from_millis(1));
             let _alternate_verify = self.read_word(reg::ALTERNATE_BASE_ADDRESS)?;
             if !invalid_runtime_base(alternate) {
                 base = alternate;
@@ -427,6 +458,43 @@ mod tests {
         assert_eq!(tail[1], "pio_outb(0x0A06, 0x01)", "再写 bank 号（0x109 → bank 1）");
         assert_eq!(tail[2], "pio_outb(0x0A05, 0x09)", "再选目标寄存器");
         assert_eq!(tail[3], "pio_inb(0x0A06) -> 0x7F", "最后读数据口");
+    }
+
+    /// `find_bars` 会把 LDN 留在 0xFE 上，所以读基址之前**必须**重新选 LDN。
+    ///
+    /// 真机上第一次跑就是这里栽的：`0x60` 与 `0x64` 都读到 `0xFFFF`
+    /// （0xFE 那个逻辑设备根本没有基址寄存器）。
+    #[test]
+    fn the_ldn_is_reselected_after_finding_bars() {
+        let bus = modeled();
+        let lpc = Lpc::open(Box::new(bus), 0, 0xD8, 0x06).unwrap();
+        let log = lpc.bus().access_log().expect("mock 记录日志");
+        let find =
+            log.iter().position(|op| matches!(op, crate::bus::BusOp::FindBars)).expect("应当 find_bars");
+        assert!(
+            log[find..].iter().any(|op| matches!(
+                op,
+                crate::bus::BusOp::SuperioOutb { reg: 0x07, value: HARDWARE_MONITOR_LDN }
+            )),
+            "find_bars 之后必须重新选 LDN {HARDWARE_MONITOR_LDN:#04X}：{:?}",
+            &log[find..]
+        );
+    }
+
+    /// 顺序反过来（选 LDN 在前、find_bars 在后）必须**失败**。
+    ///
+    /// 这条测试是上面那条的反面：它证明"顺序"本身是被验证的，
+    /// 而不是碰巧能跑通。
+    #[test]
+    fn finding_bars_after_selecting_the_ldn_breaks_the_base_read() {
+        let bus = modeled();
+        let mut lpc = Lpc::open(Box::new(bus), 0, 0xD8, 0x06).unwrap();
+        // 手工走一遍错误的顺序
+        lpc.select_ldn(HARDWARE_MONITOR_LDN).unwrap();
+        lpc.bus_mut().find_bars().unwrap();
+        // 现在 LDN 是 0xFE，基址读不出来
+        let base = lpc.read_word(reg::BASE_ADDRESS).unwrap();
+        assert_eq!(base, 0xFFFF, "错误的顺序下基址应当读到全 1（真机上的现象）");
     }
 
     #[test]

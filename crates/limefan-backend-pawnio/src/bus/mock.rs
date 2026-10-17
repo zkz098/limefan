@@ -254,6 +254,10 @@ impl RegisterBus for MockBus {
                 self.allowed.insert(spec.base & 0xFFF8);
             }
         }
+        // **真机的副作用**：`LpcIO` 的 `find_bars` 会遍历 LDN 0..0xFE 来找基址，
+        // 遍历完把 LDN 留在最后一个上面。不模拟这一条的话，"忘了重新选 LDN"
+        // 这种 bug 在 mock 上永远不会暴露 —— 而真机上表现为基址读到 0xFFFF。
+        self.ldn = 0xFE;
         self.record(BusOp::FindBars);
         Ok(())
     }
@@ -457,6 +461,19 @@ mod tests {
         assert!(bus.pio_inb(0x0A00).is_ok());
         bus.select_slot(0).unwrap();
         assert!(matches!(bus.pio_inb(0x0A00).unwrap_err(), BusError::AccessDenied { .. }));
+    }
+
+    /// `find_bars` 会把 LDN 留在最后一个上 —— 这是真机的副作用，
+    /// 不模拟它的话，"忘了重新选 LDN"这种 bug 在 mock 上永远不会暴露。
+    #[test]
+    fn find_bars_leaves_the_ldn_where_the_real_module_does() {
+        let mut bus = bus();
+        bus.add_bar(0, 0x0B, 0x0A00);
+        bus.select_slot(0).unwrap();
+        bus.superio_outb(0x07, 0x0B).unwrap();
+        assert_eq!(bus.ldn(), 0x0B);
+        bus.find_bars().unwrap();
+        assert_eq!(bus.ldn(), 0xFE, "真机的 find_bars 遍历完 LDN 会留在 0xFE");
     }
 
     #[test]

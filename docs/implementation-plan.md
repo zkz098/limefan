@@ -654,6 +654,7 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 | 19 | mock 总线把 `superio_inw` 实现成两次 `superio_inb`，于是**把内部实现也记进了访问日志** | mock 录出来的 fixture 与真机录出来的对不上（真机是一次 ioctl），fixture 之间没法互相替换 —— 而"用 mock 生成的 fixture 校验真机格式"正是这套机制的意义 | `recording_the_modeled_machine_reproduces_the_checked_in_fixture`（golden 文件测试） |
 | 20 | `MockBus` 只模拟"一个地址一个字节"，没有模拟 BAR 里**分 bank 的索引/数据窗口** | 芯片驱动通过索引/数据口读到的永远是"上一次写进数据口的字节"，于是所有芯片层测试都是假绿（温度读到 4 °C 而期望 45 °C）—— mock 不忠实的代价是整层测试失去意义 | `superio::nct67xx` 的全部测试 + `a_recorded_session_replays_into_the_same_readings` |
 | 21 | 温度探测只记下"这一路的源"，没记"这一路该从哪个寄存器读" | 真机的"源寄存器"会把值**重定向**到另一个表项上；每 tick 重读时按声明寄存器读，就会读到另一个通道的温度 | `a_source_is_only_claimed_once` |
+| 22 | `find_bars` 会遍历 LDN 0..0xFE 找基址，**遍历完把 LDN 留在 0xFE 上**；而我把"选 LDN"排在 `find_bars` 之前 | 读基址时读的是 0xFE 那个逻辑设备的寄存器，`0x60` 与 `0x64` 都得到 `0xFFFF`，整个后端打不开。真机上第一次跑就是这样（`hardware probe` 报"运行时基址无效"）。**mock 当时没模拟这个副作用**，所以 92 个测试全绿而真机直接失败 | `the_ldn_is_reselected_after_finding_bars` + `finding_bars_after_selecting_the_ldn_breaks_the_base_read` + `find_bars_leaves_the_ldn_where_the_real_module_does` |
 
 ## 10. 风险登记册
 
