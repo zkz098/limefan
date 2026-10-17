@@ -220,6 +220,9 @@ enum HardwareCommand {
         /// 只打印将要生成的配置，不写文件。
         #[arg(long)]
         dry_run: bool,
+        /// 也把显卡风扇的控制点启用（默认不启用，见 `adopt_config` 的注释）。
+        #[arg(long)]
+        include_gpu: bool,
     },
     /// 诊断：连得上吗？我的配置在这台机器上能用吗？
     Doctor {
@@ -608,9 +611,9 @@ fn hardware(settings: &SidecarSettings, store: &ProfileStore, command: HardwareC
             println!("{}", session.hardware.fetch_report()?);
             Ok(())
         }
-        HardwareCommand::Adopt { name, force, dry_run } => {
+        HardwareCommand::Adopt { name, force, dry_run, include_gpu } => {
             let session = open_session(settings)?;
-            let config = adopt_config(&session.hardware);
+            let config = adopt_config(&session.hardware, include_gpu);
             if dry_run {
                 print!("{}", limefan_config::to_toml_string(&config)?);
                 return Ok(());
@@ -626,11 +629,28 @@ fn hardware(settings: &SidecarSettings, store: &ProfileStore, command: HardwareC
             store.save(&name, &config)?;
             store.set_current(Some(&name))?;
             println!("已按本机硬件生成配置：{}", path.display());
+            let enabled = config.controls.iter().filter(|control| control.enabled).count();
+            let skipped: Vec<&str> = config
+                .controls
+                .iter()
+                .filter(|control| !control.enabled)
+                .map(|control| control.id.as_str())
+                .collect();
             println!(
                 "{} 条曲线、{} 个控制点（全部绑到 `Case`，请按实际接线调整）",
                 config.curves.len(),
                 config.controls.len()
             );
+            println!("其中 {enabled} 个已启用。");
+            if !skipped.is_empty() {
+                println!();
+                println!(
+                    "以下控制点**没有启用**（显卡风扇的通路还没在真机上验证过，想带上用 --include-gpu）："
+                );
+                for id in skipped {
+                    println!("  {id}");
+                }
+            }
             println!();
             println!("下一步：`limefan hardware doctor` 检查，然后 `limefan sim --backend lhm` 空跑。");
             Ok(())
@@ -774,7 +794,7 @@ fn format_reading(value: Option<f32>, format: &str) -> String {
 /// 目标不是生成一份完美的配置，而是**把用户从抄 id 里解放出来**：
 /// 挑一个 CPU 温度源、一个主板温度源，全部控制点绑到两者的较大者。
 /// 用户随后只需要按实际接线调曲线。
-fn adopt_config(hardware: &LhmHardware) -> LimefanConfig {
+fn adopt_config(hardware: &LhmHardware, include_gpu: bool) -> LimefanConfig {
     let sensors = hardware.sensors();
     let controls = hardware.controls();
 
@@ -830,19 +850,33 @@ fn adopt_config(hardware: &LhmHardware) -> LimefanConfig {
         }
     };
 
+    // 默认**不启用 GPU 控制点**：显卡风扇的控制通路（NVAPI/ADLX）与主板完全不同，
+    // 有各自的最小占空比、0-RPM 交还逻辑，而且我们还没在真机上验证过。
+    // 第一次上机应当只碰主板风扇；想带上 GPU 用 `--include-gpu`。
     let configs = controls
         .iter()
-        .map(|control| limefan_core::ControlConfig {
-            id: control.id.clone(),
-            name: control.name.clone(),
-            enabled: default_curve.is_some(),
-            curve: default_curve.clone(),
-            paired_rpm: control.paired_rpm.clone(),
-            ..Default::default()
+        .map(|control| {
+            let gpu = is_gpu_control(&control.id);
+            limefan_core::ControlConfig {
+                id: control.id.clone(),
+                name: control.name.clone(),
+                enabled: default_curve.is_some() && (include_gpu || !gpu),
+                curve: default_curve.clone(),
+                paired_rpm: control.paired_rpm.clone(),
+                ..Default::default()
+            }
         })
         .collect();
 
     LimefanConfig { curves, controls: configs, ..Default::default() }
+}
+
+/// 这个控制点是不是显卡风扇。
+///
+/// 按 id 前缀判断而不是看名字：`/gpu-nvidia/0/control/1`、`/gpu-amd/0/control/0`。
+/// 名字是厂商型号，不可靠（也可能被用户改名）。
+fn is_gpu_control(id: &str) -> bool {
+    id.starts_with("/gpu-") || id.contains("/gpu/")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -899,11 +933,20 @@ fn pick_temperature(
         score
     };
 
-    sensors
-        .iter()
-        .filter(|sensor| sensor.kind == limefan_core::SensorKind::Temperature)
-        .max_by_key(|sensor| score(sensor))
-        .filter(|sensor| score(sensor) > 0)
+    // 同分时取**下标最小**的那个。
+    // `max_by_key` 在并列时返回最后一个 —— 那会让"主板温度"落到
+    // `/lpc/.../temperature/6` 这种任意下标上（真机上第一次跑就是这样）。
+    // LHM 的通用布局里下标越小越可能是 SYSTIN/主板，所以取第一个。
+    let mut best: Option<&limefan_engine::SensorInfo> = None;
+    let mut best_score = 0;
+    for sensor in sensors.iter().filter(|sensor| sensor.kind == limefan_core::SensorKind::Temperature) {
+        let value = score(sensor);
+        if value > best_score {
+            best_score = value;
+            best = Some(sensor);
+        }
+    }
+    best
 }
 
 // ------------------------------------------------------------------ calibrate
@@ -1493,6 +1536,27 @@ mod tests {
             vec![sensor("/gpu-nvidia/0/temperature/0", "GPU Core", limefan_core::SensorKind::Temperature)];
         assert!(pick_temperature(&sensors, TemperatureRole::Cpu).is_none());
         assert!(pick_temperature(&sensors, TemperatureRole::Board).is_none());
+    }
+
+    #[test]
+    fn gpu_controls_are_recognised_by_id() {
+        assert!(is_gpu_control("/gpu-nvidia/0/control/1"));
+        assert!(is_gpu_control("/gpu-amd/0/control/0"));
+        assert!(is_gpu_control("/gpu/0/control/0"));
+        assert!(!is_gpu_control("/lpc/nct6701d/0/control/0"));
+        assert!(!is_gpu_control("/lpc/it8688e/0/control/3"));
+    }
+
+    #[test]
+    fn adopt_picks_the_first_temperature_on_a_tie() {
+        // 全是 /lpc/ 主板温度、名字都没有关键字 → 同分，应当取下标最小的那个
+        let sensors = vec![
+            sensor("/lpc/nct6701d/0/temperature/1", "Temperature #1", limefan_core::SensorKind::Temperature),
+            sensor("/lpc/nct6701d/0/temperature/4", "Temperature #4", limefan_core::SensorKind::Temperature),
+            sensor("/lpc/nct6701d/0/temperature/6", "Temperature #6", limefan_core::SensorKind::Temperature),
+        ];
+        let picked = pick_temperature(&sensors, TemperatureRole::Board).unwrap();
+        assert_eq!(picked.id, "/lpc/nct6701d/0/temperature/1");
     }
 
     #[test]
