@@ -1,0 +1,405 @@
+# M2 实施方案：服务化 + 纯 Rust PawnIO 后端
+
+> 前置：M1.5 已在真机上验证（ASUS ROG STRIX B850-G + NCT6701D，见
+> [`hardware-support.md`](hardware-support.md)）。硬件通路、控制环、自动校准
+> 全部跑通。M2 要解决的是**"能不能日常用"**和**"能不能不依赖 .NET"**这两件事。
+>
+> 两项工作**互相独立**，可以并行；但都依赖 M1.5 已经打好的地基
+> （`Hardware` trait、`limefan-ipc`、`DryRunHardware`、校准状态机）。
+
+---
+
+## 0. 现状
+
+```
+limefan.exe（CLI）
+   └─ 拉起 lhm-sidecar.exe（子进程）
+        └─ LibreHardwareMonitor → PawnIO → Super I/O
+   └─ 自己跑 1 Hz 控制环（进程退出即停止）
+```
+
+**问题**：
+
+| # | 问题 | 后果 |
+|---|---|---|
+| 1 | 控制环活在 CLI 进程里 | 命令行一退就停止控制；没有"平时就在控" |
+| 2 | sidecar 由 CLI 拉起 | 用户看不到它、也不会在开机时起来 |
+| 3 | 每次运行 CLI 都可能和别的实例抢硬件 | 两个进程写同一批寄存器 = 互相判为"外部篡改" |
+| 4 | 依赖 .NET 运行时（sidecar 自带，72 MB） | 体积、启动时间、第二条语言栈 |
+| 5 | 芯片支持完全取决于 LHM | 新芯片要等上游；出问题只能等上游 |
+
+---
+
+## 1. 服务化（M2a）
+
+### 1.1 目标与验收
+
+**目标**：控制环常驻；UI/CLI 变成客户端；开机自动开始控；退出/崩溃都不会把风扇锁在某个转速。
+
+| # | 验收项 |
+|---|---|
+| A1 | 登录后自动开始控制，不需要任何手动操作 |
+| A2 | CLI/UI 全部退出后，风扇仍在被控（`limefan status` 能看到 tick 在走） |
+| A3 | `limefan sim --apply` 在引擎已在运行时**通过引擎**执行，不再自己起第二个 |
+| A4 | 杀掉 sidecar → 引擎在 5 秒内重启它并恢复控制（或按故障安全交还固件） |
+| A5 | 杀掉引擎 → 所有控制点交还固件（BIOS 曲线接管），不会锁死 |
+| A6 | 休眠恢复后传感器重建成功，不需要重启 |
+| A7 | 非管理员用户**不能**改风扇配置（威胁模型见 1.6） |
+
+### 1.2 两种运行形态，默认走计划任务
+
+| | 计划任务（默认） | Windows 服务（可选） |
+|---|---|---|
+| 身份 | 当前用户 + 最高权限 | `LocalSystem` |
+| 无人登录 | ❌ 不运行 | ✅ 运行 |
+| 配置位置 | `%APPDATA%\limefan` | `%PROGRAMDATA%\limefan` |
+| 管道 ACL | 天然按用户隔离 | 需要自己写安全描述符 |
+| UAC | 登录时一次，之后不再弹 | 安装时一次 |
+| 实现成本 | 低（`schtasks` / TaskScheduler COM） | 中（服务安装 + ACL + 会话 0 无桌面） |
+
+**先做计划任务**：它覆盖绝大多数桌面用户，而且回避了服务模式最麻烦的两件事
+（管道 ACL 与 `%APPDATA%` 访问）。FanControl 也是这么做的（其 changelog 里有
+"Fix default elevation for the scheduled task"）。
+
+服务模式放到 M3，届时把配置根目录抽象成一个 `ConfigRoot`（`AppData` / `ProgramData` 两种实现）。
+
+### 1.3 进程与线程模型
+
+```
+limefan-service.exe --daemon            （计划任务：登录时启动，最高权限，无窗口）
+  ├─ control 线程   1 Hz：refresh → customs → curves → controls → publish
+  ├─ ipc 线程       \\.\pipe\limefan-ctl（服务端，每连接一个线程，见 M1.5 的教训）
+  └─ supervisor     监督 sidecar 子进程；处理休眠/会话切换
+        └─ lhm-sidecar.exe（子进程，生命周期归服务）
+```
+
+* 引擎**不再**由 CLI 拥有。CLI/UI 只是 `limefan-ctl` 的客户端。
+* `limefan-service` 同时是"引擎宿主"和"sidecar 监督者" —— 这样 sidecar 挂了
+  能被重启，而不是等用户发现。
+* 与现有 `Engine` 的关系：`Engine` 已经是"拥有硬件 + 1 Hz tick + 快照"，
+  服务化只是把它搬到一个没有 UI 的进程里，并加上 IPC 与监督。**不需要改控制逻辑。**
+
+### 1.4 控制面 IPC：`limefan-ctl`
+
+复用 `limefan-ipc` 的**帧编解码**（`FrameReader`/`FrameWriter`/`PipeName`），
+但换一套消息（sidecar 协议是 LHM 专用的，不该混进来）。
+
+```rust
+// crates/limefan-ipc/src/ctl.rs
+pub const CTL_PIPE: &str = "limefan-ctl";
+pub const CTL_PROTOCOL_VERSION: u32 = 1;
+
+pub enum CtlRequest {
+    Hello { protocol: u32, client: String },
+    Status,                                  // 引擎在跑吗、tick 数、后端、sidecar 状态
+    Snapshot,                                // 与 Engine 的 Snapshot 同构
+    Profiles,                                // 列出配置档
+    CurrentProfile,
+    LoadProfile { name: String },
+    SaveProfile { name: String, toml: String },
+    SetEnabled { control: String, enabled: bool },
+    SetManual { control: String, percent: f32 },
+    AssignCurve { control: String, curve: Option<String> },
+    SetForceApply { control: String, force: bool },
+    StartCalibration { control: String, fast: bool },
+    CalibrationProgress,
+    CancelCalibration,
+    RefreshHardware,
+    RestoreAll,                              // 交还全部控制权（临时让位给别的软件）
+    Shutdown,
+}
+
+pub enum CtlResponse { ... }   // 与 sidecar 一样：扁平结构 + ok/error/errorKind
+```
+
+**要点**
+
+* 与 sidecar 协议一样用 JSON + 长度前缀：控制面同样需要"出问题能直接看字节"。
+* `Snapshot` 直接复用 `limefan_engine::Snapshot`（已经是 `Serialize`）。
+* 每条连接一个线程（M1.5 的教训：客户端可能"没关连接就消失"）。
+* 协议版本不匹配时在 `Hello` 阶段拒绝。
+
+### 1.5 单一引擎不变式（最重要的一条）
+
+**同一时刻只能有一个东西在写寄存器。** 否则两个引擎会互相判为"外部篡改"，
+表现为风扇在两个值之间来回跳。
+
+实现：
+
+1. 全局命名互斥体 `Global\LimeFan.Engine`（现有 `FanControlMutexes` 的思路）。
+   服务持有时，CLI 起不来第二个引擎。
+2. **CLI 先尝试连接 `limefan-ctl`**：
+   * 连上 → 所有命令**通过引擎**执行（`sim --apply` 变成"让引擎临时接管这几个控制点"，
+     `calibrate` 变成"让引擎跑一次校准任务"）；
+   * 连不上 → 自己起一个临时引擎（现状），并在退出时关掉。
+3. `limefan status` 明确显示"引擎在跑 / 没在跑"，以及是服务还是本地临时引擎。
+
+### 1.6 权限与威胁模型
+
+| 操作 | 谁可以做 | 理由 |
+|---|---|---|
+| 读快照（温度、转速、占空比） | 同一用户的任何进程 | 无害，且 UI 需要 |
+| 改配置 / 手动设占空比 / 校准 | **只有管理员** | 否则普通用户能把风扇拉到 100% 制造噪音，或拉到 0% 让机器过热 |
+
+计划任务模式下服务本身以当前用户运行，**管道天然只对本用户可见**（Windows 命名管道
+默认 DACL 是创建者 + SYSTEM）。所以：
+
+* M2a 阶段：靠"服务以该用户运行" + 全局互斥体保证不被别的用户干扰；
+* 更严格的 ACL（`Read` 给 Everyone、`Read+Write` 给 Administrators）留到 M3 的服务模式，
+  届时需要用 `windows` crate 手写 `CreateNamedPipeW` 的 `SECURITY_ATTRIBUTES`
+  （`interprocess` 不暴露这个）。
+
+### 1.7 校准通过引擎进行
+
+现在的 `calibrate` 直接自己驱动控制点。服务化之后必须改成**引擎内的一个任务**：
+
+```rust
+// limefan-engine
+pub struct CalibrationJob {
+    control: SensorId,
+    scanner: CalibrationScanner,
+    started_at: Instant,
+    outcome: Option<CalibrationOutcome>,
+}
+
+impl Engine {
+    pub fn start_calibration(&mut self, control: &str, options: ScannerOptions) -> Result<(), EngineError>;
+    pub fn calibration_progress(&self) -> Option<CalibrationProgress>;
+    pub fn cancel_calibration(&mut self);
+
+    fn tick(&mut self) {
+        // ...原有流程...
+        // 校准中的控制点由扫描器驱动，而不是它的曲线
+        if let Some(job) = &mut self.calibration {
+            match job.step(input) { Set { percent } => hw.set_percent(...), ... }
+            // 该控制点跳过正常的曲线求值
+        }
+    }
+}
+```
+
+* 同一时刻只允许一个校准任务（占用硬件写权限）。
+* 校准期间其它控制点**继续按曲线工作** —— 这是服务化的额外收益（现在 CLI 校准时
+  其它风扇是没人管的）。
+* 校准结束：写回配置（如果用户要求），并把该控制点交还固件直到下一 tick 正常接管。
+* 超时保护：整个任务超过 10 分钟自动取消（状态机自己有每阶段超时，这是兜底）。
+
+### 1.8 故障处理
+
+| 故障 | 处理 |
+|---|---|
+| sidecar 进程死了 | supervisor 重启它（指数退避，最多 5 次/分钟）；期间引擎按"连续失败 5 次"摘除后端并交还固件 |
+| sidecar 起来了但设备不可用（PawnIO 没装/没提权） | 不重启，保持后端摘除状态，把 sidecar 的 warnings 暴露给 `status` 与 UI |
+| 引擎线程 panic | `catch_unwind` 包住 tick；panic 时交还全部控制权，然后重启控制线程 |
+| 服务自身崩溃/被杀 | 进程退出 → sidecar 作为子进程一起退 → 寄存器保持最后写入值。**这是最糟的情况**，所以计划任务要配"失败后重启" |
+| 休眠恢复 | 监听 `WM_POWERBROADCAST`（计划任务模式下可用）或轮询 tick 间隔异常 → 重建 sidecar 与传感器 |
+| 别的软件抢控制权 | 现有机制：`ExternalSourceOverride` 检测 + `force_apply` 可选抢回；UI 显示 `?` |
+
+### 1.9 工作分解
+
+| # | 任务 | 产出 | 人日 |
+|---|---|---|---|
+| a1 | `limefan-ipc::ctl` 协议 + 客户端 + 服务端 + 测试 | 复用 sidecar 那套骨架 | 2 |
+| a2 | `Engine` 增加 `CalibrationJob`（1.7） | 校准从 CLI 搬进引擎 | 1.5 |
+| a3 | `limefan-service`：守护进程 + supervisor + 信号处理 | 无窗口常驻 | 2 |
+| a4 | CLI 改造成客户端：`status` / 路由到引擎 / 单实例互斥体 | `sim`/`calibrate` 都走引擎 | 2 |
+| a5 | 计划任务安装/卸载（`schtasks` 或 TaskScheduler COM）+ 设置页开关 | 开机自启 | 1.5 |
+| a6 | 故障处理（1.8 的六条）+ 测试 | 健壮性 | 2 |
+| a7 | 日志：滚动文件 + `status` 里显示最近错误 | 可诊断 | 1 |
+| | **合计** | | **12 人日** |
+
+### 1.10 验收清单
+
+* A1–A7 全过；
+* 连续跑 24 小时：无内存增长、tick 无堆积、sidecar 无重启；
+* 手动 `taskkill` sidecar 三次 → 每次都自动恢复（或正确降级到"交还固件"并提示）；
+* 手动 `taskkill` 引擎 → 占空比读回"读不到"（控制权已交还）。
+
+---
+
+## 2. 纯 Rust PawnIO 后端（M2b）
+
+### 2.1 目标与验收
+
+**目标**：不依赖 .NET / LHM 也能控主板风扇；与 LHM 后端按芯片逐步切换；出问题时能退回。
+
+| # | 验收项 |
+|---|---|
+| B1 | 在本机（NCT6701D）上读到的温度/转速与 LHM 一致（温度差 < 1 °C，转速差 < 2%） |
+| B2 | 写占空比后，硬件报告的占空比与 LHM 写入时一致 |
+| B3 | 芯片驱动逻辑可在 Linux 上单测（不碰真硬件） |
+| B4 | 探测过程可录制/回放，CI 里能跑 |
+| B5 | `--backend auto` 在支持的芯片上选 PawnIO，不支持时退回 LHM 并说明原因 |
+| B6 | 无 .NET 依赖的发布包可用（sidecar 不必启动） |
+
+### 2.2 分层
+
+```
+limefan-backend-pawnio
+├─ pawnio/
+│  ├─ ffi.rs        libloading 加载 PawnIOLib.dll（5 个导出：version/open/load/execute/close）
+│  ├─ device.rs     PawnIoDevice：open()、load_module(&[u8])、execute(ioctl, in, out)
+│  ├─ modules.rs    内嵌模块字节（build.rs 从 PawnIO.Modules 取，记录来源与版本）
+│  └─ error.rs      Win32 错误 → 可读消息（ERROR_ACCESS_DENIED → "需要管理员"）
+├─ bus/
+│  ├─ trait.rs      RegisterBus trait（见 2.3）
+│  └─ pawnio.rs     RegisterBus 的真机实现（LpcIO 模块 + ISA 互斥体）
+├─ superio/
+│  ├─ lpc.rs        配置端口 0x2E/0x4E、enter/exit 键序列、LDN、BAR
+│  ├─ probe.rs      chip id + revision → Chip 枚举
+│  ├─ nct67xx.rs    Nuvoton 寄存器表与驱动
+│  └─ it87xx.rs     ITE（后续）
+├─ cpu/             IntelMSR / RyzenSMU（温度）
+└─ lib.rs           impl Hardware for PawnioHardware
+```
+
+### 2.3 可测性设计（关键）
+
+**把"寄存器访问"抽出来**，芯片驱动只认这个 trait：
+
+```rust
+pub trait RegisterBus {
+    fn read_port(&mut self, port: u16) -> Result<u8>;
+    fn write_port(&mut self, port: u16, value: u8) -> Result<()>;
+    fn superio_inb(&mut self, reg: u8) -> Result<u8>;
+    fn superio_outb(&mut self, reg: u8, value: u8) -> Result<()>;
+    fn select_slot(&mut self, slot: u8) -> Result<()>;
+    fn find_bars(&mut self) -> Result<()>;
+}
+```
+
+* 真机实现走 PawnIO 的 `LpcIO` 模块；
+* **测试实现**是一个内存里的寄存器映射（`MockBus`），可以从 fixture 载入；
+* 于是 `nct67xx.rs` 的全部逻辑（探测、读温度、读转速、写 PWM、bank 切换）
+  都能在 Linux 上跑，包括"寄存器读回 0xFF"这种真机上难以复现的路径。
+
+**HIL 录制/回放**（这一项在 M1.5 就列进计划了，现在它终于有明确用途）：
+
+* 录制：真机上跑一次探测，把所有寄存器访问（port/reg/value）写成 JSONL fixture；
+* 回放：`MockBus` 按 fixture 应答，断言探测到的芯片型号、温度、转速与录制时一致；
+* 每次支持新芯片都新增一份 fixture —— 这是芯片回归测试的核心资产。
+
+### 2.4 芯片覆盖顺序与寄存器表来源
+
+按"这台机器 + 普遍性"排：
+
+| 顺序 | 芯片 | 理由 | 工作量 |
+|---|---|---|---|
+| 1 | **NCT6701D** | 本机就是它，能立刻与 LHM 对比验证 | 3 人日 |
+| 2 | NCT6779D / 6791D / 6793D / 6795D / 6796D / 6797D / 6798D / 6799D | 同一套寄存器布局（LHM 里就是 `GetNuvotonConfigurationD` 那一支），一次做完覆盖大量 AM4/AM5 主板 | +2 人日 |
+| 3 | NCT6683D / 6686D / 6687D | 很多 B550/X570 主板；布局不同（bank 化） | 2 人日 |
+| 4 | IT8688E / 8689E / 8620E | 技嘉与部分华硕；布局与 Nuvoton 不同 | 3 人日 |
+| 5 | 内存 SPD（SMBus）、Intel MSR | 非必需，延后 | 2 人日 |
+
+**寄存器表来源**（合规要求，见 `NOTICE`）：
+
+* 芯片数据手册（公开）；
+* PawnIO.Modules 里的模块实现（GPL-2.0-or-later，与本项目兼容，可作为规格来源）；
+* LHM 的开源实现（MPL-2.0）—— **只读作规格参考，不复制代码**；
+* 真机实测（我们自己的 fixture）。
+
+### 2.5 与 LHM 后端的对等性验收
+
+可自动化的对比测试（**只允许一个后端写**）：
+
+```
+1. 两个后端同时打开（LHM 通过 sidecar，PawnIO 进程内）
+2. 连续 60 秒每秒采样：温度差 < 1 °C、转速差 < 2%
+3. 通过 PawnIO 后端写一组占空比（30/50/80），每一步等稳定后：
+   两个后端读到的占空比必须一致
+4. 通过 PawnIO 后端 restore_default，确认 LHM 侧读到"交还固件"
+```
+
+这台机器可以立刻跑，是 B1/B2 的客观判据。
+
+### 2.6 切换与回退
+
+```rust
+pub enum BackendChoice { Auto, Lhm, Pawnio }
+```
+
+* `auto`：探测 SuperIO 芯片 → 若 `pawnio::superio::probe` 支持 → 用 PawnIO；
+  否则用 LHM（sidecar），并在 `status` 里说明"芯片 XXX 暂不支持纯 Rust 后端"。
+* 单个后端失败时**不影响另一个**（`CompositeHardware` 已经是这个语义）。
+* 用户可以在设置里强制指定（出问题时用来对比）。
+
+### 2.7 工作分解
+
+| # | 任务 | 人日 |
+|---|---|---|
+| b1 | `pawnio` FFI + device + 模块内嵌 + 错误翻译（可先在 Linux 上把接口与 mock 写完） | 2 |
+| b2 | `RegisterBus` + `MockBus` + fixture 录制/回放框架 | 2 |
+| b3 | `superio::lpc`（端口、键序列、BAR、ISA 互斥体）+ 探测 | 2 |
+| b4 | `nct67xx` 芯片驱动（NCT6701D 优先）+ 真机对比 | 4 |
+| b5 | 扩展到 679x / 668x 家族 + fixture | 3 |
+| b6 | `--backend auto` + 设置 + `status` 显示 | 1 |
+| b7 | IT87xx（可选，视用户需求） | 3 |
+| | **合计（不含 b7）** | **14 人日** |
+
+### 2.8 验收清单
+
+* B1–B6 全过；
+* 本机跑 24 小时纯 PawnIO 后端，读数无异常跳变、无寄存器访问失败；
+* 与 HWiNFO 同时运行 10 分钟：双方读数都不跳变（ISA 互斥体生效）。
+
+---
+
+## 3. 执行顺序与依赖
+
+```
+M2a 服务化 ─────────────┐
+  a1 ctl 协议            │
+  a2 Engine 校准任务     │
+  a3 守护进程+supervisor ├─→ 合并：服务里可以选择后端 → M3 UI
+  a4 CLI 客户端化        │
+  a5 计划任务            │
+  a6 故障处理            │
+                        │
+M2b PawnIO 后端 ────────┘
+  b1 FFI/device
+  b2 RegisterBus + fixture
+  b3 lpc/probe
+  b4 NCT6701D  ← 需要真机（本机就是）
+  b5 家族扩展
+  b6 auto 切换
+```
+
+* **两者可以并行**：a 系列改的是进程与 IPC，b 系列加的是一个 `Hardware` 实现，
+  唯一的交汇点是 `--backend auto`（b6 依赖 a1 的 `status` 通道）。
+* **建议顺序**：先 a1+a2（协议与校准任务，不碰硬件、可单测）→ 再 b1+b2
+  （FFI 与总线抽象，同样可单测）→ 然后 a3~a6 与 b3+b4 并行。
+* b4 需要真机，而这台机器就在手边 —— 它是整个 M2 里唯一"必须插硬件"的环节。
+
+## 4. 风险
+
+| 风险 | 概率 | 影响 | 缓解 |
+|---|---|---|---|
+| 服务化后权限模型变复杂（非管理员能不能改配置） | 中 | 中 | M2a 用计划任务回避；严格 ACL 放 M3 |
+| 计划任务在某些企业策略下被禁 | 中 | 中 | 保留"手动启动 `limefan-service --daemon`"路径 |
+| 自研芯片驱动在某个寄存器上写错，导致风扇异常 | 中 | **高** | 只读优先（先做"只读探测"再开放写）；所有写操作先经过 `--read-only` 开关；与 LHM 对等性测试 |
+| PawnIO 模块与驱动版本不匹配 | 低 | 高 | 探测时校验 `pawnio_version`；文档里记录已验证的组合 |
+| 自研后端覆盖不足，用户体验倒退 | 中 | 中 | `--backend auto` 始终可退回 LHM；`status` 明示当前后端 |
+| 长时间运行的内存/句柄泄漏 | 中 | 中 | 24 小时跑测作为验收项 |
+
+## 5. 里程碑
+
+| 里程碑 | 内容 | 估算 | 验收 |
+|---|---|---|---|
+| **M2.0** | a1 + a2：`limefan-ctl` 协议、`Engine` 校准任务 | 3.5 人日 | 协议测试全绿；校准能从引擎跑 |
+| **M2.1** | b1 + b2：PawnIO FFI、`RegisterBus`、fixture 框架 | 4 人日 | Linux 上 mock 驱动全绿 |
+| **M2.2** | a3 + a4：守护进程、CLI 客户端化、单一引擎不变式 | 4 人日 | A2、A3 过 |
+| **M2.3** | b3 + b4：LPC/探测 + NCT6701D 驱动 | 6 人日 | B1、B2 过（本机对比） |
+| **M2.4** | a5 + a6 + a7：计划任务、故障处理、日志 | 4.5 人日 | A1、A4–A7 过 |
+| **M2.5** | b5 + b6：家族扩展 + auto 切换 | 4 人日 | B5 过；24 小时跑测 |
+
+**合计约 26 人日**（不含 IT87xx）。两项可以并行，日历时间约 3~4 周。
+
+## 6. 顺带要做的两件小事
+
+1. **"像泵"的通道识别**（1 人日）：校准之后我们知道每个通道的 `% → RPM` 曲线。
+   水泵的特征是**曲线很平**（转速随占空比变化很小）且**满速转速高**。
+   在 `CalibrationOutcome` 上加一个 `looks_like_pump()` 判据，`adopt` 与 UI 据此
+   给提示（"这一路可能是水泵，建议定速或跟随 CPU 温度"）。
+   本机的 `fan/6`（2807 rpm）正好是这种。
+2. **`--read-only` 全局开关**（0.5 人日）：所有后端实现都包一层
+   `DryRunHardware`（已经有了）。给自研后端做真机调试时必须有这个开关。

@@ -32,7 +32,7 @@ limefan 是一个 Windows 风扇控制软件：读温度、按曲线算占空比
 |---|---|---|
 | **M0 地基** | 领域层（曲线/控制/校准）、引擎骨架、模拟后端、CLI 调试台、CI | ✅ 完成 |
 | **M1 可用** | TOML 配置（读写/校验/迁移/多配置档）、配置驱动的模拟回归 | ✅ 完成 |
-| **M1.5 真实硬件** | LHM sidecar（独立进程）、命名管道协议、真实读写、空跑模式、`hardware` 诊断 | ✅ 完成（待真机验收） |
+| **M1.5 真实硬件** | LHM sidecar、命名管道协议、真实读写、空跑模式、`hardware` 诊断、**自动校准（真机验证）** | ✅ 完成 |
 | M2 纯 Rust | PawnIO 后端（Nuvoton / ITE / MSR） | ⬜ |
 | M3 GPU | NVIDIA / AMD 温度（风扇控制标实验性） | ⬜ |
 | M4 服务与 UI | Windows 服务、Slint UI、托盘、自动校准向导 | ⬜ |
@@ -163,6 +163,7 @@ step_down = 8.0
 | [`docs/architecture.md`](docs/architecture.md) | 分层、进程/线程模型、数据流、错误处理原则 |
 | [`docs/hardware-support.md`](docs/hardware-support.md) | **实际验证过**的主板/CPU/显卡矩阵与已知限制 |
 | [`docs/implementation-plan.md`](docs/implementation-plan.md) | 里程碑、工作分解、依赖清单、风险登记册 |
+| [`docs/m2-plan.md`](docs/m2-plan.md) | **下一步方案**：服务化 + 纯 Rust PawnIO 后端 |
 | [`docs/fancontrol-internals.md`](docs/fancontrol-internals.md) | 对标实现的内部机制分析（仅用于行为规格研究） |
 | [`docs/rust-slint-feasibility.md`](docs/rust-slint-feasibility.md) | 技术选型可行性论证 |
 | [`lhm-sidecar/README.md`](lhm-sidecar/README.md) | sidecar 线协议参考 + 必须满足的语义契约 |
