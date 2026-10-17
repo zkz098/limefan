@@ -643,6 +643,8 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 | 8 | "GPU Core" 里的 `core` 会被"CPU 温度"的打分规则加分，于是显卡温度被当成 CPU 温度源 | 曲线跟着显卡走 | `adopt_returns_nothing_when_no_temperature_looks_like_the_role` |
 | 9 | 为了"让读线程能被叫停"而把流设成非阻塞：Windows 命名管道的非阻塞是 `PIPE_NOWAIT`，而 interprocess 的读写走 overlapped I/O —— MSDN 明确说两者不能混用 | 帧头 4 字节写出去了、载荷写入返回 0 字节，对面读到半个帧报 `Unable to read beyond the end of the stream` | `frame_writer_resumes_across_would_block_without_duplicating`（写 0 字节是硬错误，不会静默错位） |
 | 10 | 客户端"没关连接就消失"（读线程还阻塞在 read 上）时，服务端会一直阻塞在 read 上：单连接的服务端因此**再也接不了新连接**，表现是"客户端重启之后连不上" | 重连永远失败 | 服务端每条连接一个线程 + 多管道实例；`a_dead_sidecar_is_reported_and_a_restarted_one_is_picked_up` |
+| 11 | **枚举传感器前没有先 `Update()`**：LHM 的 `IHardware.Sensors` 只返回**已激活**的传感器，而 SuperIO 的温度/风扇是在 `Update()` 里才激活的（构造函数只激活 Control） | 主板只列出控制点、温度和转速全空，于是"配对转速"全是 `—`；而 GPU 传感器在构造函数里就读了值，所以"GPU 有、主板没有"。**模拟后端永远测不出来** | 构造函数里先 `RefreshSensors()` 再 `RebuildIndex()`；`Snapshot()` 里按"关心的传感器数"判断索引是否过期 |
+| 12 | LHM 的 `PawnIo.Execute` 在模块没加载时**静默返回全 0**；`PawnIo.IsInstalled` 只读注册表、不代表设备能打开；SuperIO 检测被 `WaitIsaBus(100)` 包着、拿不到互斥体就整段跳过 Detect | 主板传感器凭空消失、CPU 温度读成 0，全程没有任何错误 | sidecar 握手时自报「已提权 / 未提权」「设备可用 / 不可用」+ Win32 错误码，并把"主板组一个传感器都没有"翻译成三条可操作的原因 |
 
 ## 10. 风险登记册
 

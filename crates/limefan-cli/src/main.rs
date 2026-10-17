@@ -613,7 +613,8 @@ fn hardware(settings: &SidecarSettings, store: &ProfileStore, command: HardwareC
         }
         HardwareCommand::Adopt { name, force, dry_run, include_gpu } => {
             let session = open_session(settings)?;
-            let config = adopt_config(&session.hardware, include_gpu);
+            let adopted = adopt_config(&session.hardware, include_gpu);
+            let config = adopted.config;
             if dry_run {
                 print!("{}", limefan_config::to_toml_string(&config)?);
                 return Ok(());
@@ -629,6 +630,22 @@ fn hardware(settings: &SidecarSettings, store: &ProfileStore, command: HardwareC
             store.save(&name, &config)?;
             store.set_current(Some(&name))?;
             println!("已按本机硬件生成配置：{}", path.display());
+            println!();
+            println!("挑到的温度源：");
+            match &adopted.cpu_source {
+                Some(id) => println!("  CPU  → {id}"),
+                None => println!("  CPU  → （没找到像 CPU 的温度源）"),
+            }
+            match &adopted.board_source {
+                Some(id) => println!("  主板 → {id}"),
+                None => println!("  主板 → （没找到像主板的温度源）"),
+            }
+            println!();
+            println!("注意：LHM 对不在它主板表里的板子只会给通用名字（`Temperature #1`…），");
+            println!(
+                "所以上面两个 id 是否真的对应 CPU 与主板，请用 `limefan hardware snapshot` 看数值确认。"
+            );
+            println!();
             let enabled = config.controls.iter().filter(|control| control.enabled).count();
             let skipped: Vec<&str> = config
                 .controls
@@ -794,12 +811,22 @@ fn format_reading(value: Option<f32>, format: &str) -> String {
 /// 目标不是生成一份完美的配置，而是**把用户从抄 id 里解放出来**：
 /// 挑一个 CPU 温度源、一个主板温度源，全部控制点绑到两者的较大者。
 /// 用户随后只需要按实际接线调曲线。
-fn adopt_config(hardware: &LhmHardware, include_gpu: bool) -> LimefanConfig {
+/// `adopt` 的结果：配置 + "它挑了哪个温度源"（generic 名字下用户看不出来）。
+struct AdoptResult {
+    config: LimefanConfig,
+    cpu_source: Option<String>,
+    board_source: Option<String>,
+}
+
+fn adopt_config(hardware: &LhmHardware, include_gpu: bool) -> AdoptResult {
     let sensors = hardware.sensors();
     let controls = hardware.controls();
 
     let mut curves = Vec::new();
     let mut referenced = Vec::new();
+
+    let cpu_pick = pick_temperature(&sensors, TemperatureRole::Cpu).map(|sensor| sensor.id.clone());
+    let board_pick = pick_temperature(&sensors, TemperatureRole::Board).map(|sensor| sensor.id.clone());
 
     if let Some(cpu) = pick_temperature(&sensors, TemperatureRole::Cpu) {
         curves.push(limefan_config::CurveEntry {
@@ -868,7 +895,11 @@ fn adopt_config(hardware: &LhmHardware, include_gpu: bool) -> LimefanConfig {
         })
         .collect();
 
-    LimefanConfig { curves, controls: configs, ..Default::default() }
+    AdoptResult {
+        config: LimefanConfig { curves, controls: configs, ..Default::default() },
+        cpu_source: cpu_pick,
+        board_source: board_pick,
+    }
 }
 
 /// 这个控制点是不是显卡风扇。

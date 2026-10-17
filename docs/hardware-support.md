@@ -1,0 +1,103 @@
+# 硬件支持矩阵
+
+> 这一页记录**实际验证过**的硬件。没有真机验证过的条目不要写进来。
+>
+> 目标平台：Windows 10 1809+ / 11，x64。驱动：**PawnIO**（不提供 WinRing0 回退）。
+
+## 图例
+
+| 标记 | 含义 |
+|---|---|
+| ✅ | 在真机上验证通过 |
+| ⚠️ | 能工作，但有已知限制（见备注） |
+| ❌ | 验证失败 |
+| — | 尚未验证 |
+
+---
+
+## 主板（Super I/O）
+
+| 主板 | 芯片 | 温度 | 转速 | PWM 控制 | 自动校准 | 验证者 / 日期 |
+|---|---|---|---|---|---|---|
+| ASUS ROG STRIX B850-G GAMING WIFI S | Nuvoton **NCT6701D** | ✅ 6 个 | ✅ 7 个 | ✅ 7 个 | — | 2026-10，AM5 / Ryzen 7 9700X |
+
+### 这台机器上的具体情况
+
+```
+主板        ASUS ROG STRIX B850-G GAMING WIFI S（AM5，BIOS 1681）
+Super I/O   Nuvoton NCT6701D
+控制点      /lpc/nct6701d/0/control/0..6   ← 7 个，全部可写
+转速        /lpc/nct6701d/0/fan/0..6       ← 7 个
+温度        /lpc/nct6701d/0/temperature/1..6
+CPU 温度    /amdcpu/0/temperature/2  Core (Tctl/Tdie)
+            /amdcpu/0/temperature/3  CCD1 (Tdie)
+内存温度    /memory/dimm/{1,3}/temperature/0
+GPU         /gpu-nvidia/0/{control/1,fan/1,temperature/0,3}
+            /gpu-amd/0/temperature/4
+```
+
+**已知限制**
+
+* **温度传感器只有通用名字**（`Temperature #1`…`#6`）。LHM 的主板表里没有这块板子，
+  于是走了通用 Nuvoton 布局。哪一个是主板温度、哪一个是 VRM，需要对着数值自己判断
+  （`limefan hardware snapshot`），然后可以用 `[[sensor_overrides]]` 改名。
+* **温度索引 0 没有出现**（LHM 通用布局里的 `CPU Core`）。NCT6701D 上那一路没有
+  被激活，不影响使用 —— CPU 温度走 AMD SMU 那条路。
+* 显卡风扇控制点**默认不由 `hardware adopt` 启用**：显卡通路（NVAPI/ADLX）与主板
+  完全不同，有各自的最小占空比与 0-RPM 交还逻辑，还没在真机上验证。
+
+### 排查过的两个坑（都记在 `docs/implementation-plan.md` §9.5）
+
+1. **主板传感器整组消失**，重启后恢复。LHM 的 SuperIO 检测被
+   `Mutexes.WaitIsaBus(100)` 包着，拿不到 ISA 总线互斥体就整段跳过 Detect，
+   **完全静默**。所以「有别的监控软件在跑」会让主板传感器凭空消失。
+   为此 sidecar 现在会在握手时把这种情况翻译成一句可操作的提示。
+2. **枚举传感器前必须先 `Update()`**。LHM 的 `IHardware.Sensors` 只返回**已激活**的
+   传感器，而 SuperIO 的温度/风扇是在 `Update()` 里才被激活的（构造函数只激活 Control）。
+   不先更新一次，第一次枚举会漏掉全部主板温度和转速 —— 症状是「主板只有控制点、
+   配对转速全空」。这个 bug 模拟后端永远测不出来。
+
+---
+
+## CPU
+
+| 平台 | 温度 | 验证 |
+|---|---|---|
+| AMD Zen 5（Ryzen 7 9700X，AM5） | ✅ Tctl/Tdie + CCD1 | 2026-10 |
+| AMD Zen 2/3/4 | — | 与 Zen 5 同一条 SMN 通路，预期可用 |
+| Intel | — | 走 MSR（`IntelMSR` 模块），未验证 |
+
+---
+
+## 显卡
+
+| 厂商 | 温度 | 转速 | 风扇控制 |
+|---|---|---|---|
+| NVIDIA RTX 50 系 | ✅ GPU Core / Memory Junction | ✅ | — 通路已识别，未验证 |
+| AMD Radeon（核显 / 独显） | ✅ VR SoC | — | — |
+
+---
+
+## 内存温度（SPD）
+
+| 内存 | 温度 | 备注 |
+|---|---|---|
+| Kingbank DDR5 | ✅ `temperature/0` | 同一根条子还会报出若干"上限/分辨率"传感器（`Thermal Sensor Low Limit` 等），**不是真实温度**，选温度源时不要选它们 |
+
+---
+
+## 已知的环境约束
+
+| 约束 | 说明 |
+|---|---|
+| 必须管理员运行 | PawnIO 的设备需要提权。sidecar 会在握手时自报「已提权 / 未提权」 |
+| 需要 PawnIO | 注册表里有 PawnIO 不等于设备能打开。sidecar 会直接开一次设备并自报「设备可用 / 不可用」+ Win32 错误码 |
+| 与其它监控软件共存 | 它们可能占着 `Global\Access_ISABUS.HTP.Method`，导致主板传感器消失。sidecar 会提示；关掉它们再试 |
+| 不提供 WinRing0 | 已被 Defender 拉黑（`VulnerableDriver:WinNT/Winring0`），`deny.toml` 里永久禁用 |
+
+## 怎么贡献一台机器
+
+1. `limefan --spawn-sidecar hardware report > report.txt`
+2. `limefan --spawn-sidecar hardware list`
+3. `limefan --spawn-sidecar hardware doctor`
+4. 把这三份输出附在 issue 里，并说明主板型号、Super I/O 芯片、验证到了哪一步
