@@ -8,7 +8,8 @@
 use std::time::Duration;
 
 use limefan_ipc::{
-    ErrorKind, FakeSidecar, IpcError, PipeName, Request, SidecarClient, SidecarServer, unique_test_pipe,
+    ErrorKind, FakeSidecar, IpcError, PipeName, Request, Response, SidecarClient, SidecarServer,
+    unique_test_pipe,
 };
 
 fn start(sidecar: FakeSidecar, label: &str) -> (PipeName, limefan_ipc::SidecarHandle) {
@@ -259,6 +260,87 @@ fn shutdown_request_stops_the_server() {
     client.shutdown().unwrap();
     drop(client);
     // 服务端应当自己退出（不用我们 stop）
+    handle.join();
+}
+
+/// 回归测试：**超时必须由客户端自己实现，不能依赖 socket 的读超时**。
+///
+/// Windows 命名管道上 `set_recv_timeout` / `set_send_timeout` 直接是
+/// `Unsupported`（错误信息："named pipes do not support I/O timeouts"）。
+/// 最初的实现就是那样写的 —— 在 Linux 的 unix socket 上全绿，到真机上第一句话就崩。
+///
+/// 所以判据是「卡住的服务端让调用方在超时后返回」，而不是「设置超时成功」。
+/// 这个用例在 Linux 上无法区分两种实现，但它的存在是为了让后来者别改回去。
+#[test]
+fn timeout_comes_from_the_client_not_from_the_socket() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let release = Arc::new(AtomicBool::new(false));
+    let handler_release = Arc::clone(&release);
+    let pipe = unique_test_pipe("client-side-timeout");
+    let server = SidecarServer::new(
+        pipe.clone(),
+        Box::new(limefan_ipc::FuncHandler(move |_: Request| {
+            while !handler_release.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Response::ok()
+        })),
+    );
+    let handle = server.spawn().unwrap();
+
+    // 用很短的超时连接：握手会超时，而且必须在有限时间内返回
+    let started = std::time::Instant::now();
+    let error = SidecarClient::connect(&pipe, Duration::from_millis(150)).unwrap_err();
+    assert!(matches!(error, IpcError::Timeout(_)), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(3), "必须在超时后返回");
+
+    release.store(true, Ordering::Relaxed);
+    handle.join();
+}
+
+#[test]
+fn a_poisoned_client_reports_a_transient_error_instead_of_mispairing_responses() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // 先正常握手，然后让服务端在收到 snapshot 时卡住。
+    let stall = Arc::new(AtomicBool::new(false));
+    let handler_stall = Arc::clone(&stall);
+    let pipe = unique_test_pipe("poison");
+    let server = SidecarServer::new(
+        pipe.clone(),
+        Box::new(limefan_ipc::FuncHandler(move |request: Request| {
+            if handler_stall.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            match request {
+                Request::List => Response { ok: true, sensors: Some(Vec::new()), ..Default::default() },
+                _ => Response::ok(),
+            }
+        })),
+    );
+    let handle = server.spawn().unwrap();
+
+    // 握手用宽松超时（服务端 accept 是轮询的），握手之后再收紧到 100ms 测超时行为。
+    let mut client = SidecarClient::connect(&pipe, Duration::from_secs(2)).unwrap();
+    client.set_timeout(Duration::from_millis(100));
+    stall.store(true, Ordering::Relaxed);
+
+    // 第一次：超时
+    let error = client.snapshot().unwrap_err();
+    assert!(matches!(error, IpcError::Timeout(_)), "{error}");
+    assert!(client.is_poisoned());
+
+    // 第二次：必须报"连接已作废"，而不是拿到上一个请求迟到的响应
+    // （那会把"上一次的答案"当成"这一次的答案"，是最难查的一类 bug）
+    let error = client.snapshot().unwrap_err();
+    assert!(matches!(error, IpcError::Poisoned(_)), "{error}");
+    assert!(error.is_transient(), "调用方要靠它决定重连");
+
+    stall.store(false, Ordering::Relaxed);
+    drop(client);
     handle.join();
 }
 

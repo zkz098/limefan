@@ -17,14 +17,18 @@ use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{GenericNamespaced, ListenerNonblockingMode, ListenerOptions};
 
 use crate::client::IpcError;
-use crate::framing::{PipeName, read_frame, write_frame};
+use crate::framing::{FrameReader, FrameStatus, PipeName, write_frame};
 use crate::protocol::{ErrorKind, Request, Response};
 
-/// 每次 `accept` 之间以及连接内每轮读之间的检查间隔。
+/// 两次 `accept` 之间的检查间隔。
 ///
-/// 有一个小超时是必要的：否则 `stop()` 之后服务端线程会阻塞在 `read` 上，
-/// 测试（和愿意优雅退出的真实服务）就得等对面主动断开。
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// 必须轮询是因为 `accept` 会阻塞，而我们要能及时看到 `stop` 标志。
+/// 这个值同时决定了"客户端连上来之后多久被 accept" —— 太大会让
+/// **客户端的握手超时**和 accept 延迟赛跑（短超时的测试会误判）。
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// 连接内两次读轮询之间的间隔。
+const READ_POLL_INTERVAL: Duration = Duration::from_millis(2);
 
 /// 请求处理器。
 pub trait SidecarHandler: Send {
@@ -156,18 +160,22 @@ fn serve_connection(
     handler: &mut dyn SidecarHandler,
     stop: &AtomicBool,
 ) -> Result<bool, IpcError> {
-    stream.set_recv_timeout(Some(POLL_INTERVAL))?;
-    stream.set_send_timeout(Some(Duration::from_secs(2)))?;
+    // 与客户端同理：Windows 命名管道不支持读超时，所以用非阻塞 + 轮询。
+    // 设不上就退回阻塞读 —— 服务端的功能不受影响，只是 stop 标志要等到
+    // 对面发下一帧才会被看到。
+    let _interruptible = stream.set_nonblocking(true).is_ok();
+    let mut frames = FrameReader::new();
 
     loop {
         if stop.load(Ordering::Relaxed) {
             return Ok(false);
         }
-        let frame = match read_frame(&mut stream) {
-            Ok(Some(frame)) => frame,
-            // 对面正常断开（或者读超时）：回到 accept。
-            Ok(None) => return Ok(true),
-            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+        let frame = match frames.poll(&mut stream) {
+            Ok(FrameStatus::Complete(frame)) => frame,
+            // 对面正常断开：回到 accept。
+            Ok(FrameStatus::Closed) => return Ok(true),
+            Ok(FrameStatus::Incomplete) => {
+                std::thread::sleep(READ_POLL_INTERVAL);
                 continue;
             }
             // 坏连接不影响继续服务下一位。
@@ -239,6 +247,7 @@ impl Drop for SidecarHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::framing::read_frame;
     use crate::unique_test_pipe;
     use interprocess::local_socket::ConnectOptions;
 

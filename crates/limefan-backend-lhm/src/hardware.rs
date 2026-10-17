@@ -87,10 +87,14 @@ impl LhmHardware {
 
     /// 用一个已经握好手的客户端构造（`process` 模块拉起子进程后走这条路）。
     #[must_use]
-    pub fn from_client(client: SidecarClient) -> Self {
+    pub fn from_client(mut client: SidecarClient) -> Self {
+        // 握手已经完成了，接下来是控制环里的高频调用：收紧超时，
+        // 别让一个慢 sidecar 吃掉 1 Hz 的 tick 预算。
+        let timeout = DEFAULT_TIMEOUT.min(client.timeout());
+        client.set_timeout(timeout);
         Self {
             pipe: client.pipe().clone(),
-            timeout: DEFAULT_TIMEOUT,
+            timeout,
             client: Some(client),
             wanted_open: true,
             inventory: Inventory::default(),

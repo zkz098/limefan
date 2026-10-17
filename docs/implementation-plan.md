@@ -626,6 +626,22 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 
 ---
 
+## 9.5 踩过的坑（以及锁住它们的测试）
+
+记录这些不是为了自责，而是因为它们的共同点是"在 Linux 上全绿、到真机上才炸" ——
+每一个都配了一个回归测试，避免以后被改回去。
+
+| # | 坑 | 表现 | 锁住它的测试 |
+|---|---|---|---|
+| 1 | 迟滞状态与输出脱节：在"上一次没有输出"时短路掉了 `hysteresis.allow()`，导致迟滞的"上一次被接受的温度"落后于实际输出，重新激活时会误判成首次调用而放行一次抖动 | 温度回到阈值附近时风扇抽一下 | `linear_hysteresis_holds_output`、`c11_c12_...` |
+| 2 | `ResponseTime` 的语义是 **tick 计数**不是秒；写成时间戳会让参数含义随 tick 频率漂移 | 参数"看起来一样但效果不同" | `ticker` 全部用例 + `default_options_match_the_documented_constants` |
+| 3 | 校准表去重方向：`Vec::dedup_by_key` 保留**第一个**，而规格要求保留**最后一次**测量 | 同一百分比下的新测量被旧值盖掉 | `duplicate_percent_keeps_last` |
+| 4 | **Windows 命名管道不支持读超时**（`interprocess` 把 `set_recv_timeout` 实现成 `Unsupported`，报 "named pipes do not support I/O timeouts"）。最初的客户端依赖 socket 超时，Linux 的 unix socket 上全绿，到真机上第一句话就崩 | `hardware list` 直接失败，连不上 sidecar | `timeout_comes_from_the_client_not_from_the_socket` |
+| 5 | 上面那条的连带问题：非阻塞写下可能只写出去一半，**重试整帧会把帧头重发**，从此每一帧都错位 | 长连接跑一会儿之后响应全部对不上 | `frame_writer_resumes_across_would_block_without_duplicating` |
+| 6 | 超时后连接状态未知：迟到的响应会留在 channel 里被下一次调用当成自己的答案 | 最难查的一类 bug：拿到"上一次的答案" | `a_poisoned_client_reports_a_transient_error_instead_of_mispairing_responses` |
+| 7 | 重连失败后 `client` 变 `None` 但"这个后端应该在工作"的意图没变；只用 `client.is_some()` 判断会让一次抖动把后端**永久**打掉 | 一次 sidecar 重启之后再也不恢复 | `a_dead_sidecar_is_reported_and_a_restarted_one_is_picked_up` |
+| 8 | "GPU Core" 里的 `core` 会被"CPU 温度"的打分规则加分，于是显卡温度被当成 CPU 温度源 | 曲线跟着显卡走 | `adopt_returns_nothing_when_no_temperature_looks_like_the_role` |
+
 ## 10. 风险登记册
 
 | ID | 风险 | 概率 | 影响 | 缓解 | 触发条件 |
