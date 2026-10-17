@@ -1,0 +1,550 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 主窗口。
+//
+// 外壳照 limedl：顶栏 + 左侧导航 + 内容区 + 底部状态条。取值全部走 Theme。
+//
+// 这里**不做任何判断**：状态徽章的文案、颜色、格式化后的读数都由 Rust 的
+// `view_model` 算好送进来。`.slint` 只负责摆位置和画。
+
+import { ScrollView, Slider } from "std-widgets.slint";
+import { Theme, ColorModePref } from "theme.slint";
+import { CurveEditor, CurvePoint } from "curve_editor.slint";
+import { ControlRow, SensorRow, CurveRow, Notice } from "types.slint";
+import {
+    PrimaryButton, SecondaryButton, DangerButton, IconButton, NavButton,
+    ToggleSwitch, CheckBox, Badge, Card, SectionTitle, Metric, Banner, EmptyState,
+} from "components.slint";
+
+export { Theme, ColorModePref, CurvePoint, ControlRow, SensorRow, CurveRow, Notice }
+
+/// 一个控制点的卡片。
+component ControlCard inherits Card {
+    /// 注意：不能叫 `row` —— Slint 的 `row` 是 GridLayout 的附着属性，
+    /// 声明同名属性会被拒（"Cannot override property 'row'"）。
+    in property <ControlRow> info;
+    callback toggled();
+    callback manual(float);
+    callback restore();
+    callback edit_curve();
+
+    height: body.preferred-height + 22px;
+
+    body := VerticalLayout {
+        padding: Theme.gap_card;
+        spacing: Theme.gap_small;
+
+        HorizontalLayout {
+            spacing: Theme.gap;
+
+            Text {
+                text: root.info.name;
+                color: root.info.enabled ? Theme.text : Theme.text_muted;
+                font-size: Theme.font_body;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Badge { text: root.info.status_text; tone: root.info.status_tone; }
+            if root.info.curve != "" : Badge { text: root.info.curve; tone: "neutral"; }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            ToggleSwitch {
+                checked: root.info.enabled;
+                toggled => { root.toggled(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 14px;
+
+            Metric {
+                label: "指令";
+                value: root.info.command < 0 ? "—" : round(root.info.command) + "%";
+                unit: "";
+            }
+            Metric {
+                label: "硬件";
+                value: root.info.hardware < 0 ? "—" : round(root.info.hardware) + "%";
+                unit: "";
+                value_color: root.info.external_override ? Theme.warning : Theme.text;
+            }
+            Metric {
+                label: "转速";
+                value: root.info.rpm < 0 ? "—" : round(root.info.rpm) + "";
+                unit: "rpm";
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            if root.info.manual : SecondaryButton {
+                text: "交还固件";
+                width: 84px;
+                clicked => { root.restore(); }
+            }
+            SecondaryButton {
+                text: "改曲线";
+                width: 72px;
+                enabled: root.info.curve != "";
+                clicked => { root.edit_curve(); }
+            }
+        }
+
+        // 手动转速：只在手动模式下显示（自动模式下它是曲线说了算，改它没有意义）
+        if root.info.manual : HorizontalLayout {
+            spacing: Theme.gap;
+            Text {
+                text: "手动转速";
+                color: Theme.text_muted;
+                font-size: Theme.font_small;
+                vertical-alignment: center;
+            }
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 0;
+                maximum: 100;
+                value: root.info.manual_percent;
+                changed => { root.manual(self.value); }
+            }
+            Text {
+                text: round(root.info.manual_percent) + "%";
+                color: Theme.text;
+                font-family: Theme.font_mono;
+                font-size: Theme.font_small;
+                width: 44px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "limefan";
+    width: 1000px;
+    height: 680px;
+    background: Theme.bg_window;
+    default-font-size: Theme.font_body;
+    // 深色标题栏（Windows）：让窗口边框和内容一个色
+    // （Slint 1.18 没有这个属性时会被忽略，所以留着不碍事）
+
+    // ------------------------------------------------------------ 状态
+    /// 引擎连上了吗。
+    in property <bool> connected: false;
+    /// 引擎自述："PawnIO (纯 Rust)" / "LibreMonitor (sidecar)"。
+    in property <string> backend: "";
+    /// 引擎版本。
+    in property <string> version: "";
+    /// 已跑 tick 数（证明控制环活着）。
+    in property <int> ticks: 0;
+    /// 当前配置档。
+    in property <string> profile: "";
+    /// 正在校准（空 = 没有）。
+    in property <string> calibrating: "";
+
+    /// 数据。
+    in property <[ControlRow]> controls;
+    in property <[SensorRow]> sensors;
+    in property <[CurveRow]> curves;
+    in property <[Notice]> notices;
+
+    /// 曲线编辑器。
+    in property <string> curve_name: "";
+    in property <[CurvePoint]> curve_points;
+    in property <string> curve_path: "";
+    in property <float> curve_input: -1.0;
+    in property <float> curve_output: -1.0;
+    in property <float> curve_temp_min: 20.0;
+    in property <float> curve_temp_max: 100.0;
+    /// 编辑器尺寸（Rust 拿它重算 path）。
+    in-out property <length> editor_width: 0px;
+    in-out property <length> editor_height: 0px;
+
+    /// 当前页：0 控制点 / 1 曲线 / 2 传感器 / 3 设置。
+    in-out property <int> page: 0;
+    /// 只显示启用了的控制点。
+    in-out property <bool> only_enabled: false;
+
+    // ------------------------------------------------------------ 回调
+    callback refresh();
+    callback control_toggled(string, bool);
+    callback control_manual(string, float);
+    callback control_restore(string);
+    callback curve_selected(string);
+    callback curve_point_moved(int, float, float);
+    callback curve_point_added(float, float);
+    callback curve_point_removed(int);
+    callback curve_saved();
+    callback calibration_requested(string, bool);
+    callback calibration_cancelled();
+    callback theme_changed(int);
+    callback connect_requested();
+
+    // ------------------------------------------------------------ 顶栏
+    top := Rectangle {
+        height: 48px;
+        background: Theme.bg_chrome;
+        border-color: Theme.border;
+        border-width: 1px;
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 10px;
+
+            Text {
+                text: "limefan";
+                color: Theme.accent;
+                font-size: 17px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+
+            if root.connected : Badge {
+                text: root.backend;
+                tone: "accent";
+            }
+            if !root.connected : Badge {
+                text: "引擎没在跑";
+                tone: "danger";
+            }
+
+            if root.connected : Text {
+                text: "tick " + root.ticks + " · 配置档 " + root.profile;
+                color: Theme.text_faint;
+                font-size: Theme.font_badge;
+                vertical-alignment: center;
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            if root.calibrating != "" : Badge {
+                text: "校准中 " + root.calibrating;
+                tone: "info";
+            }
+
+            // 主题切换：跟随系统 / 亮 / 暗
+            SecondaryButton {
+                text: Theme.dark ? "深色" : "浅色";
+                width: 68px;
+                clicked => {
+                    root.theme_changed(Theme.dark ? 1 : 2);
+                }
+            }
+            IconButton {
+                glyph: "⟳";
+                clicked => { root.refresh(); }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 主体
+    HorizontalLayout {
+        y: top.height;
+
+        // 侧栏
+        Rectangle {
+            width: 168px;
+            background: Theme.bg_chrome;
+
+            VerticalLayout {
+                padding: Theme.gap;
+                spacing: Theme.gap_small;
+
+                NavButton { text: "控制点"; active: root.page == 0; clicked => { root.page = 0; } }
+                NavButton { text: "曲线"; active: root.page == 1; clicked => { root.page = 1; } }
+                NavButton { text: "传感器"; active: root.page == 2; clicked => { root.page = 2; } }
+                NavButton { text: "设置"; active: root.page == 3; clicked => { root.page = 3; } }
+
+                Rectangle { vertical-stretch: 1; }
+
+                // 引擎没在跑时，侧栏底部给一条引导
+                if !root.connected : Rectangle {
+                    height: guide.preferred-height + 12px;
+                    background: transparent;
+                    guide := Text {
+                        x: 2px;
+                        width: parent.width - 4px;
+                        text: "引擎没在跑。点下面启动一个临时的。";
+                        color: Theme.text_faint;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+                if !root.connected : PrimaryButton {
+                    text: "启动引擎";
+                    clicked => { root.connect_requested(); }
+                }
+            }
+        }
+
+        // 内容区
+        Rectangle {
+            background: Theme.bg_window;
+
+            // ---------------- 控制点 ----------------
+            if root.page == 0 : VerticalLayout {
+                padding: Theme.gap_page;
+                spacing: Theme.gap;
+
+                HorizontalLayout {
+                    spacing: Theme.gap;
+                    SectionTitle { text: "控制点"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    CheckBox {
+                        text: "只看启用的";
+                        checked: root.only_enabled;
+                        toggled => { root.only_enabled = !root.only_enabled; }
+                    }
+                }
+
+                for notice in root.notices : Banner {
+                    text: notice.text;
+                    tone: notice.tone;
+                }
+
+                if root.controls.length == 0 : EmptyState {
+                    vertical-stretch: 1;
+                        title: root.connected ? "还没有控制点" : "引擎没在跑";
+                        detail: root.connected
+                            ? "这份配置里没有控制点。用 `limefan hardware adopt` 按本机硬件生成一份。"
+                            : "控制环活在常驻的 limefan-service 里。装好开机自启，或点左边的「启动引擎」。";
+                        action_text: root.connected ? "" : "启动引擎";
+                    action => { root.connect_requested(); }
+                }
+
+                ScrollView {
+                    for entry[i] in root.controls : ControlCard {
+                        visible: !root.only_enabled || entry.enabled;
+                        info: entry;
+                        toggled => { root.control_toggled(entry.id, !entry.enabled); }
+                        manual(value) => { root.control_manual(entry.id, value); }
+                        restore => { root.control_restore(entry.id); }
+                        edit_curve => { root.page = 1; root.curve_selected(entry.curve); }
+                    }
+                }
+            }
+
+            // ---------------- 曲线 ----------------
+            if root.page == 1 : VerticalLayout {
+                padding: Theme.gap_page;
+                spacing: Theme.gap;
+
+                HorizontalLayout {
+                    spacing: Theme.gap;
+                    SectionTitle { text: "曲线"; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    PrimaryButton {
+                        text: "保存到配置档";
+                        enabled: root.curve_name != "" && root.connected;
+                        clicked => { root.curve_saved(); }
+                    }
+                }
+
+                // 曲线选择
+                ScrollView {
+                    for curve in root.curves : SecondaryButton {
+                        text: curve.name;
+                        active: curve.name == root.curve_name;
+                        clicked => { root.curve_selected(curve.name); }
+                    }
+                }
+
+                if root.curve_name == "" : EmptyState {
+                    vertical-stretch: 1;
+                    title: "选一条曲线";
+                    detail: "上面列出的是这份配置里的曲线。曲线编辑器只支持图形曲线（graph）。";
+                }
+
+                Card {
+                    vertical-stretch: 1;
+                    CurveEditor {
+                        x: 1px;
+                        y: 1px;
+                        width: parent.width - 2px;
+                        height: parent.height - 2px;
+                        points: root.curve_points;
+                        curve_path: root.curve_path;
+                        input_position: root.curve_input;
+                        output_position: root.curve_output;
+                        temp_min: root.curve_temp_min;
+                        temp_max: root.curve_temp_max;
+                        resized(w, h) => {
+                            root.editor_width = w;
+                            root.editor_height = h;
+                        }
+                        point_moved(i, x, y) => { root.curve_point_moved(i, x, y); }
+                        point_added(x, y) => { root.curve_point_added(x, y); }
+                        point_removed(i) => { root.curve_point_removed(i); }
+                    }
+                }
+
+                Text {
+                    text: "拖动圆点改曲线；点空白处加点；右键点删掉。端点只能上下动（它们代表温度范围的两头）。";
+                    color: Theme.text_faint;
+                    font-size: Theme.font_badge;
+                    wrap: word-wrap;
+                }
+
+                // 点表
+                ScrollView {
+                    for point in root.curve_points : Text {
+                        text: round(root.curve_temp_min + point.x * (root.curve_temp_max - root.curve_temp_min))
+                            + " °C → " + round(point.y * 100) + "%";
+                        color: Theme.text_muted;
+                        font-family: Theme.font_mono;
+                        font-size: Theme.font_badge;
+                    }
+                }
+            }
+
+            // ---------------- 传感器 ----------------
+            if root.page == 2 : VerticalLayout {
+                padding: Theme.gap_page;
+                spacing: Theme.gap;
+
+                SectionTitle { text: "传感器"; }
+
+                ScrollView {
+                    for sensor in root.sensors : Card {
+                        height: 30px;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: Theme.gap;
+                            Text {
+                                text: sensor.name;
+                                color: sensor.used ? Theme.text : Theme.text_muted;
+                                font-size: Theme.font_body;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: sensor.id;
+                                color: Theme.text_faint;
+                                font-size: Theme.font_badge;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: sensor.value;
+                                color: sensor.value == "读不到" ? Theme.text_faint : Theme.text;
+                                font-family: Theme.font_mono;
+                                font-size: Theme.font_body;
+                                font-weight: 600;
+                                width: 96px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---------------- 设置 ----------------
+            if root.page == 3 : VerticalLayout {
+                padding: Theme.gap_page;
+                spacing: Theme.gap;
+
+                SectionTitle { text: "设置"; }
+
+                Card {
+                    height: content.preferred-height + 24px;
+                    VerticalLayout {
+                        padding: Theme.gap_card;
+                        spacing: Theme.gap_small;
+                        content := VerticalLayout {
+                            Text {
+                                text: "引擎";
+                                color: Theme.text;
+                                font-size: Theme.font_body;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: root.connected
+                                    ? "后端 " + root.backend + " · 版本 " + root.version
+                                        + " · 已跑 " + root.ticks + " tick"
+                                    : "没在跑。控制环活在常驻的 limefan-service 里 —— 关掉这个窗口不影响它。";
+                                color: Theme.text_muted;
+                                font-size: Theme.font_small;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "开机自启用 `limefan service install` 装（需要管理员一次）。";
+                                color: Theme.text_faint;
+                                font-size: Theme.font_badge;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                Card {
+                    height: 78px;
+                    VerticalLayout {
+                        padding: Theme.gap_card;
+                        spacing: Theme.gap_small;
+                        Text {
+                            text: "外观";
+                            color: Theme.text;
+                            font-size: Theme.font_body;
+                            font-weight: 600;
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.gap;
+                            SecondaryButton {
+                                text: "跟随系统";
+                                active: Theme.mode == ColorModePref.System;
+                                clicked => { root.theme_changed(0); }
+                            }
+                            SecondaryButton {
+                                text: "浅色";
+                                active: Theme.mode == ColorModePref.Light;
+                                clicked => { root.theme_changed(1); }
+                            }
+                            SecondaryButton {
+                                text: "深色";
+                                active: Theme.mode == ColorModePref.Dark;
+                                clicked => { root.theme_changed(2); }
+                            }
+                        }
+                    }
+                }
+
+                for notice in root.notices : Banner {
+                    text: notice.text;
+                    tone: notice.tone;
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ 状态条
+    Rectangle {
+        y: parent.height - self.height;
+        height: 24px;
+        background: Theme.bg_chrome;
+        border-color: Theme.border;
+        border-width: 1px;
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: Theme.gap;
+            Text {
+                text: root.connected
+                    ? root.controls.length + " 个控制点 · " + root.sensors.length + " 个传感器"
+                    : "未连接引擎";
+                color: Theme.text_faint;
+                font-size: Theme.font_badge;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "UI 以普通用户运行；写寄存器的是引擎";
+                color: Theme.text_faint;
+                font-size: Theme.font_badge;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+

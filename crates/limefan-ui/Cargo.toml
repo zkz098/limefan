@@ -1,0 +1,30 @@
+[package]
+name = "limefan-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "limefan 的图形界面（Slint，非提权）"
+categories.workspace = true
+keywords.workspace = true
+
+[[bin]]
+name = "limefan-ui"
+path = "src/main.rs"
+
+[dependencies]
+limefan-core = { workspace = true }
+limefan-config = { workspace = true }
+limefan-engine = { workspace = true }
+limefan-ctl = { workspace = true }
+limefan-ipc = { workspace = true }
+serde_json = { workspace = true }
+slint = { workspace = true }
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

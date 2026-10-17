@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 主题 token。
+//
+// 取值与 limedl 的 ui/theme.slint 一致（同一作者的姊妹项目），于是两个程序摆在一起
+// 是"同一个家族"。**一处刻意的不同**：limedl 用按十六进制命名的 token
+// （`Theme.c84cc16`），由 xtask 从一张映射表生成 —— 那是为已经很大的界面做的重构。
+// limefan 的界面小得多，所以用语义化名字：调色板改一次改的是定义处，而不是
+// "猜 c262c37 是哪个场景"。
+//
+// 规则照抄 limedl：**组件里不出现字面量颜色**，一律从这里取。
+//
+// 命名：bg_* 背景、border_* 边框、text_* 文字、accent_* 品牌（跟随 lime 色）、
+// 状态色（success/warning/danger/info）刻意**不**跟随品牌色 —— 它们表达的是
+// "好/警告/坏"，跟着品牌色变会让"危险"变成绿色。
+
+import { Palette } from "std-widgets.slint";
+
+export enum ColorModePref { System, Light, Dark }
+
+export global Theme {
+    /// 用户偏好（跟随系统 / 亮 / 暗）。
+    in-out property <ColorModePref> mode: ColorModePref.System;
+    /// 生效的暗色标志。
+    in-out property <bool> dark: mode == ColorModePref.Dark
+        || (mode == ColorModePref.System && Palette.color-scheme == ColorScheme.dark);
+
+    // ---------------------------------------------------------------- 背景
+    /// 窗口底：深 #0d0f12 / 浅 #f4f5f7
+    in property <color> bg_window: dark ? #0d0f12 : #f4f5f7;
+    /// 面板/卡片：深 #12151a / 浅 #ffffff
+    in property <color> bg_surface: dark ? #12151a : #ffffff;
+    /// 抬升一层（弹出菜单、选中项）：深 #181b22 / 浅 #ffffff
+    in property <color> bg_raised: dark ? #181b22 : #ffffff;
+    /// 凹陷（输入框、表格底）：深 #0b0c0f / 浅 #e9ebef
+    in property <color> bg_sunken: dark ? #0b0c0f : #e9ebef;
+    /// hover：深 #1d212a / 浅 #e9ecf0
+    in property <color> bg_hover: dark ? #1d212a : #e9ecf0;
+    /// 按下/激活：深 #22262f / 浅 #e6e9ee
+    in property <color> bg_active: dark ? #22262f : #e6e9ee;
+    /// 侧栏/标题栏：深 #111418 / 浅 #f8f9fa
+    in property <color> bg_chrome: dark ? #111418 : #f8f9fa;
+
+    // ---------------------------------------------------------------- 边框
+    /// 普通边框：深 #262c37 / 浅 #e4e7ed
+    in property <color> border: dark ? #262c37 : #e4e7ed;
+    /// 强调边框：深 #2e3542 / 浅 #d9dde5
+    in property <color> border_strong: dark ? #2e3542 : #d9dde5;
+
+    // ---------------------------------------------------------------- 文字
+    /// 正文：深 #e5e7eb / 浅 #374151
+    in property <color> text: dark ? #e5e7eb : #374151;
+    /// 次要：深 #8a93a3 / 浅 #6b7280
+    in property <color> text_muted: dark ? #8a93a3 : #6b7280;
+    /// 更弱（单位、时间戳）：深 #626c7d / 浅 #8a93a3
+    in property <color> text_faint: dark ? #626c7d : #8a93a3;
+    /// 品牌色上的文字：深 #0b1104 / 浅 #ffffff
+    in property <color> text_on_accent: dark ? #0b1104 : #ffffff;
+
+    // ------------------------------------------------------- 品牌（lime）
+    /// 主色：深 #84cc16 / 浅 #65a30d
+    in property <color> accent: dark ? #84cc16 : #65a30d;
+    /// hover：深 #a3e635 / 浅 #84cc16
+    in property <color> accent_hover: dark ? #a3e635 : #84cc16;
+    /// 按下：深 #65a30d / 浅 #4d7c0f
+    in property <color> accent_pressed: dark ? #65a30d : #4d7c0f;
+    /// 主色的淡底（选中行、tag）：深 #26331a / 浅 #ecfccb
+    in property <color> accent_soft: dark ? #26331a : #ecfccb;
+    /// 主色的淡边框：深 #4d5c41 / 浅 #9db876
+    in property <color> accent_border: dark ? #4d5c41 : #9db876;
+    /// 禁用态的主色：深 #2a3322 / 浅 #eaf6d9
+    in property <color> accent_disabled: dark ? #2a3322 : #eaf6d9;
+
+    // ---------------------------------------------------------------- 状态
+    /// 成功：深 #4ade80 / 浅 #16a34a
+    in property <color> success: dark ? #4ade80 : #16a34a;
+    /// 成功的淡底：深 #142e1b / 浅 #dcfce7
+    in property <color> success_soft: dark ? #142e1b : #dcfce7;
+    /// 警告：深 #facc15 / 浅 #eab308
+    in property <color> warning: dark ? #facc15 : #eab308;
+    /// 警告的淡底：深 #33200b / 浅 #fde68a
+    in property <color> warning_soft: dark ? #33200b : #fde68a;
+    /// 危险：深 #f87171 / 浅 #dc2626
+    in property <color> danger: dark ? #f87171 : #dc2626;
+    /// 危险的淡底：深 #361214 / 浅 #fee2e2
+    in property <color> danger_soft: dark ? #361214 : #fee2e2;
+    /// 危险的边框：深 #5c1f23 / 浅 #fecaca
+    in property <color> danger_border: dark ? #5c1f23 : #fecaca;
+    /// 信息：深 #38bdf8 / 浅 #0284c7
+    in property <color> info: dark ? #38bdf8 : #0284c7;
+    /// 信息的淡底：深 #132a42 / 浅 #e0f2fe
+    in property <color> info_soft: dark ? #132a42 : #e0f2fe;
+
+    // ------------------------------------------------------------ 遮罩/阴影
+    /// 弹层遮罩：深 #000000bb / 浅 #00000066
+    in property <color> scrim: dark ? #000000bb : #00000066;
+
+    // ------------------------------------------------------------ 尺寸
+    /// 控件圆角。
+    in property <length> radius_control: 6px;
+    /// 卡片圆角。
+    in property <length> radius_card: 8px;
+    /// 徽章圆角。
+    in property <length> radius_badge: 10px;
+    /// 常规控件高度（按钮、输入框）。
+    in property <length> control_height: 30px;
+    /// 紧凑控件高度（工具栏按钮）。
+    in property <length> control_height_small: 26px;
+    /// 页面外边距。
+    in property <length> gap_page: 14px;
+    /// 卡片内边距。
+    in property <length> gap_card: 12px;
+    /// 元素间距。
+    in property <length> gap: 8px;
+    /// 小间距。
+    in property <length> gap_small: 4px;
+    /// 正文。
+    in property <length> font_body: 13px;
+    /// 次要文字。
+    in property <length> font_small: 12px;
+    /// 徽章/标签。
+    in property <length> font_badge: 11px;
+    /// 标题。
+    in property <length> font_title: 15px;
+    /// 大数字（温度/转速）。
+    in property <length> font_metric: 20px;
+
+    /// 数字用等宽：温度/转速每 tick 都在变，不等宽会左右抖。
+    in property <string> font_mono: "Cascadia Mono, Consolas, monospace";
+}

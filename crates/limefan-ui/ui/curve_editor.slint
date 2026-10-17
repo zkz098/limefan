@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 曲线编辑器。
+//
+// 几何**不在**这里算：Rust 侧 `curve_path::svg_path` 把点集算成 SVG path 的 d 属性，
+// 通过 `curve-path` 传进来。这样几何逻辑可以单测（不用起窗口），而这里只负责画。
+//
+// 这是 M3 的 Gate G1：`Path.commands` 绑定到一个计算出来的字符串**可行**，
+// 而且上面还能叠可拖拽的手柄。失败的话要退到 SharedPixelBuffer + tiny-skia ——
+// 现在不需要了。
+
+import { Theme } from "theme.slint";
+
+/// 曲线上的一个点。坐标是**归一化**的 0..1（横轴 = 温度，纵轴 = 占空比），
+/// 由 Rust 负责与真实单位互转。
+export struct CurvePoint {
+    x: float,
+    y: float,
+}
+
+export component CurveEditor inherits Rectangle {
+    /// 曲线点（归一化）。
+    in property <[CurvePoint]> points;
+    /// 由 Rust 算好的 SVG path。
+    in property <string> curve_path;
+    /// 曲线输入（温度）当前值 —— 画一条竖线。
+    in property <float> input_position: -1.0;
+    /// 曲线输出（占空比）当前值 —— 画一个工作点。
+    in property <float> output_position: -1.0;
+    /// 横轴的范围（摄氏度），用于刻度标签。
+    in property <float> temp_min: 20.0;
+    in property <float> temp_max: 100.0;
+    /// 拖动某个点时回调：索引 + 归一化坐标。
+    callback point_moved(int, float, float);
+    /// 空白处点击：加一个点（归一化坐标）。
+    callback point_added(float, float);
+    /// 右键某个点：删掉它。
+    callback point_removed(int);
+    /// 尺寸变化：Rust 要拿它重算 path。
+    callback resized(length, length);
+
+    background: Theme.bg_sunken;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: Theme.radius_card;
+
+    // `changed` 一次只能跟一个属性
+    changed width => { root.resized(root.width, root.height); }
+    changed height => { root.resized(root.width, root.height); }
+
+    // 网格：每 10 °C 一条竖线、每 20% 一条横线。用重复的 Rectangle 而不是
+    // 画布纹理 —— 点少、开销可以忽略，而且颜色跟着主题走。
+    for i in 5 : Rectangle {
+        x: (i + 1) * parent.width / 6;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border;
+        opacity: 0.45;
+    }
+    for i in 4 : Rectangle {
+        x: 0;
+        y: (i + 1) * parent.height / 5;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border;
+        opacity: 0.45;
+    }
+
+    // 横轴标签（温度）
+    for i in 6 : Text {
+        x: (i + 1) * parent.width / 6 - 18px;
+        y: parent.height - 16px;
+        width: 36px;
+        text: round(root.temp_min + (i + 1) * (root.temp_max - root.temp_min) / 7);
+        color: Theme.text_faint;
+        font-size: 10px;
+        horizontal-alignment: center;
+    }
+
+    // 当前输入温度：一条竖线
+    if root.input_position >= 0.0 : Rectangle {
+        x: root.input_position * parent.width;
+        y: 0;
+        width: 1px;
+        height: parent.height;
+        background: Theme.info;
+        opacity: 0.5;
+    }
+
+    // 曲线本体
+    Path {
+        width: 100%;
+        height: 100%;
+        commands: root.curve_path;
+        fill: transparent;
+        stroke: Theme.accent;
+        stroke-width: 2px;
+    }
+
+    // 当前工作点
+    if root.output_position >= 0.0 && root.input_position >= 0.0 : Rectangle {
+        x: root.input_position * parent.width - 5px;
+        y: (1.0 - root.output_position) * parent.height - 5px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: Theme.accent;
+        border-color: Theme.text_on_accent;
+        border-width: 2px;
+    }
+
+    // 手柄：叠在 Path 上，可以拖
+    for point[i] in root.points : Rectangle {
+        x: point.x * parent.width - 6px;
+        y: (1.0 - point.y) * parent.height - 6px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: handle_ta.has_hover ? Theme.accent_hover : Theme.bg_raised;
+        border-color: Theme.accent;
+        border-width: 2px;
+        animate background { duration: 100ms; }
+
+        handle_ta := TouchArea {
+            mouse-cursor: pointer;
+            moved => {
+                // 像素 → 归一化，并夹在 0..1 里
+                root.point_moved(
+                    i,
+                    clamp(self.mouse-x / root.width, 0.0, 1.0),
+                    clamp(1.0 - self.mouse-y / root.height, 0.0, 1.0),
+                );
+            }
+            // 右键删点。`TouchArea` 没有 `mouse-button`，要用 `pointer-event`。
+            pointer-event(event) => {
+                if event.button == PointerEventButton.right && event.kind == PointerEventKind.up {
+                    root.point_removed(i);
+                }
+            }
+        }
+    }
+
+    // 空白处点击加点（手柄会先吃掉自己范围内的点击）
+    blank_ta := TouchArea {
+        clicked => {
+            root.point_added(
+                clamp(self.mouse-x / root.width, 0.0, 1.0),
+                clamp(1.0 - self.mouse-y / root.height, 0.0, 1.0),
+            );
+        }
+    }
+}

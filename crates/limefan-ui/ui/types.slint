@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 界面用的数据结构。全部由 Rust 填充（`view_model.rs`），`.slint` 只读。
+//
+// 刻意**不**把引擎的 Snapshot 直接塞进来：界面要的是"显示成什么样"
+// （格式化过的字符串、颜色、该不该禁用），而不是原始数据。转换在 Rust 里做，
+// 于是格式化与判断逻辑都能单测。
+
+/// 一个控制点在界面上的样子。
+export struct ControlRow {
+    id: string,
+    name: string,
+    /// 绑定的曲线名（空 = 未绑定）。
+    curve: string,
+    /// 本 tick 实际写出的百分比（-1 = 没在写）。
+    command: float,
+    /// 硬件报告的百分比（-1 = 读不到）。
+    hardware: float,
+    /// 配对转速（-1 = 读不到）。
+    rpm: float,
+    enabled: bool,
+    manual: bool,
+    /// 手动模式下的目标百分比。
+    manual_percent: float,
+    /// 别的程序在写这个控制点。
+    external_override: bool,
+    /// 在避让区里（用户设的"别停在这个区间"）。
+    in_avoid: bool,
+    /// 被引擎接管了吗（没接管 = 交还固件中）。
+    activated: bool,
+    /// 状态徽章的文案与配色（由 Rust 决定，界面不判断）。
+    status_text: string,
+    status_tone: string,
+}
+
+/// 一个传感器在界面上的样子。
+export struct SensorRow {
+    id: string,
+    name: string,
+    /// 格式化好的读数（"45.0 °C" / "1039 rpm" / "读不到"）。
+    value: string,
+    kind: string, // temperature / rpm / control / other
+    /// 曲线用到了它吗（用到的高亮）。
+    used: bool,
+}
+
+/// 一条曲线。
+export struct CurveRow {
+    name: string,
+    /// 曲线类型（graph / linear / mix / sync / trigger / auto / custom）。
+    mode: string,
+    /// 输入传感器（"CPU (Tctl/Tdie)" 或"（多条曲线）"）。
+    source: string,
+    /// 当前输出（"42%"）。
+    output: string,
+}
+
+/// 后端提示（`status.warnings`）。
+export struct Notice {
+    text: string,
+    tone: string, // info / warning / danger
+}

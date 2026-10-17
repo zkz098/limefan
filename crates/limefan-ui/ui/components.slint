@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 基础组件。形状/尺寸/动效照 limedl 的 ui/components/common.slint，取值全部走 Theme。
+//
+// 自定义而不是用 std-widgets：原生控件在 Windows 上是另一套视觉语言，
+// 混在一起会显得"半成品"。代价是每个控件都要自己写，好处是颜色、圆角、
+// hover 行为完全可控 —— 而且这些控件在 limedl 里已经被用过一遍了。
+
+import { Theme } from "theme.slint";
+
+/// 主按钮（品牌色底）。用于"保存""开始校准"这类确认动作。
+export component PrimaryButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+
+    background: !root.enabled ? Theme.accent_disabled
+        : (ta.has_hover ? (ta.pressed ? Theme.accent_pressed : Theme.accent_hover) : Theme.accent);
+    animate background { duration: 120ms; }
+    border-radius: Theme.radius_control;
+    height: Theme.control_height;
+    min-width: 84px;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.text;
+        color: root.enabled ? Theme.text_on_accent : Theme.text_muted;
+        font-size: Theme.font_body;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// 次要按钮（描边）。用于"取消""重置"这类。
+export component SecondaryButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+
+    background: !root.enabled ? Theme.bg_sunken
+        : (ta.has_hover ? (ta.pressed ? Theme.bg_active : Theme.bg_hover)
+           : (root.active ? Theme.accent_soft : Theme.bg_surface));
+    animate background { duration: 120ms; }
+    border-color: root.active ? Theme.accent_border : Theme.border;
+    border-width: 1px;
+    border-radius: Theme.radius_control;
+    height: Theme.control_height;
+    min-width: 72px;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.text;
+        color: !root.enabled ? Theme.text_faint : (root.active ? Theme.accent : Theme.text);
+        font-size: Theme.font_body;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// 危险按钮（红）。用于"交还固件""删除配置档"这类不可逆动作。
+export component DangerButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+
+    background: !root.enabled ? Theme.bg_sunken
+        : (ta.has_hover ? (ta.pressed ? Theme.danger_soft : Theme.danger_soft) : Theme.bg_surface);
+    animate background { duration: 120ms; }
+    border-color: Theme.danger_border;
+    border-width: 1px;
+    border-radius: Theme.radius_control;
+    height: Theme.control_height;
+    min-width: 72px;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.text;
+        color: root.enabled ? Theme.danger : Theme.text_faint;
+        font-size: Theme.font_body;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// 图标按钮（只有文字/符号，紧凑）。M3 不引图标字体，用文字符号代替。
+export component IconButton inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.glyph;
+    accessible-enabled: root.enabled;
+
+    background: ta.has_hover ? (ta.pressed ? Theme.bg_active : Theme.bg_hover) : transparent;
+    animate background { duration: 120ms; }
+    border-radius: Theme.radius_control;
+    width: Theme.control_height_small;
+    height: Theme.control_height_small;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.glyph;
+        color: !root.enabled ? Theme.text_faint : (ta.has_hover ? Theme.text : Theme.text_muted);
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// 侧栏里的页面标签。
+export component NavButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.text;
+
+    background: ta.has_hover ? Theme.bg_hover : (root.active ? Theme.accent_soft : transparent);
+    animate background { duration: 120ms; }
+    border-radius: Theme.radius_control;
+    height: 34px;
+
+    // 激活时左侧一条品牌色竖线：比整块变色更轻
+    Rectangle {
+        visible: root.active;
+        x: 0;
+        y: 7px;
+        width: 3px;
+        height: parent.height - 14px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        x: 12px;
+        text: root.text;
+        color: root.active ? Theme.accent : Theme.text;
+        font-size: Theme.font_body;
+        font-weight: root.active ? 600 : 400;
+        vertical-alignment: center;
+    }
+}
+
+/// 开关。用于"启用这个控制点"这类即时生效的布尔项。
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    accessible-role: switch;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+
+    width: 42px;
+    height: 22px;
+    border-radius: 11px;
+    background: !root.enabled ? Theme.bg_sunken : (root.checked ? Theme.accent : Theme.border_strong);
+    animate background { duration: 150ms; easing: ease-in-out; }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(); }
+    }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: 3px;
+        width: ta.pressed ? 19px : 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.checked ? Theme.text_on_accent : Theme.text_faint;
+        animate x, width, background { duration: 150ms; easing: ease-out; }
+    }
+}
+
+/// 复选框（方形的开关）。
+export component CheckBox inherits Rectangle {
+    in property <bool> checked: false;
+    in property <string> text;
+    callback toggled();
+
+    accessible-role: checkbox;
+    accessible-checked: root.checked;
+    accessible-label: root.text;
+
+    height: 22px;
+    width: 22px + (root.text == "" ? 0px : 6px + text_el.preferred-width);
+    background: transparent;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 4px;
+        background: root.checked ? Theme.accent : Theme.bg_sunken;
+        border-color: root.checked ? Theme.accent : Theme.border_strong;
+        border-width: 1px;
+
+        Text {
+            visible: root.checked;
+            text: "✓";
+            color: Theme.text_on_accent;
+            font-size: 11px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    text_el := Text {
+        x: 22px;
+        text: root.text;
+        color: ta.has_hover ? Theme.text : Theme.text_muted;
+        font-size: Theme.font_body;
+        vertical-alignment: center;
+    }
+}
+
+/// 徽章。`tone` 决定配色：neutral / accent / success / warning / danger / info。
+///
+/// 继承 `VerticalLayout` 而不是 `Rectangle`：徽章几乎总是放进 `HorizontalLayout`
+/// 里的一行文字中间，而 `Rectangle` 没有 `vertical-alignment` —— 直接放进去会
+/// 贴顶。这里自带居中，调用处就不用每次都包一层。
+export component Badge inherits VerticalLayout {
+    in property <string> text;
+    in property <string> tone: "neutral";
+    /// 单独用（不放进布局）时的宽度。
+    width: label.preferred-width + 16px;
+    alignment: LayoutAlignment.center;
+
+    Rectangle {
+        background: root.tone == "accent" ? Theme.accent_soft
+            : (root.tone == "success" ? Theme.success_soft
+            : (root.tone == "warning" ? Theme.warning_soft
+            : (root.tone == "danger" ? Theme.danger_soft
+            : (root.tone == "info" ? Theme.info_soft : Theme.bg_sunken))));
+        border-radius: Theme.radius_badge;
+        height: 20px;
+        width: label.preferred-width + 16px;
+
+        label := Text {
+            text: root.text;
+            color: root.tone == "accent" ? Theme.accent
+                : (root.tone == "success" ? Theme.success
+                : (root.tone == "warning" ? Theme.warning
+                : (root.tone == "danger" ? Theme.danger
+                : (root.tone == "info" ? Theme.info : Theme.text_muted))));
+            font-size: Theme.font_badge;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// 卡片。
+export component Card inherits Rectangle {
+    background: Theme.bg_surface;
+    border-color: Theme.border;
+    border-width: 1px;
+    border-radius: Theme.radius_card;
+}
+
+/// 段落标题。
+export component SectionTitle inherits Text {
+    color: Theme.text;
+    font-size: Theme.font_title;
+    font-weight: 600;
+}
+
+/// 一行"标签 + 值"。值用等宽字体：温度/转速每 tick 都在变，不等宽会左右抖。
+export component Metric inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit;
+    in property <color> value_color: Theme.text;
+
+    spacing: 4px;
+    alignment: LayoutAlignment.start;
+
+    Text {
+        text: root.label;
+        color: Theme.text_muted;
+        font-size: Theme.font_small;
+        vertical-alignment: text_el.vertical-alignment;
+    }
+    text_el := Text {
+        text: root.value;
+        color: root.value_color;
+        font-family: Theme.font_mono;
+        font-size: Theme.font_body;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.unit;
+        color: Theme.text_faint;
+        font-size: Theme.font_badge;
+        vertical-alignment: text_el.vertical-alignment;
+    }
+}
+
+/// 提示条。用来显示后端警告 —— 用户不该靠命令行才发现"PawnIO 没装"。
+export component Banner inherits Rectangle {
+    in property <string> text;
+    in property <string> tone: "warning"; // warning / danger / info
+
+    background: root.tone == "danger" ? Theme.danger_soft
+        : (root.tone == "info" ? Theme.info_soft : Theme.warning_soft);
+    border-color: root.tone == "danger" ? Theme.danger_border : Theme.border;
+    border-width: 1px;
+    border-radius: Theme.radius_control;
+    height: max(30px, body.preferred-height + 12px);
+
+    body := Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.text;
+        color: root.tone == "danger" ? Theme.danger : (root.tone == "info" ? Theme.info : Theme.warning);
+        font-size: Theme.font_small;
+        wrap: word-wrap;
+        vertical-alignment: center;
+    }
+}
+
+/// 空状态：一句话 + 可选的引导动作。
+export component EmptyState inherits VerticalLayout {
+    in property <string> title;
+    in property <string> detail;
+    in property <string> action_text;
+    callback action();
+
+    alignment: LayoutAlignment.center;
+    spacing: 6px;
+
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: Theme.font_title;
+        font-weight: 600;
+        horizontal-alignment: center;
+    }
+    Text {
+        text: root.detail;
+        color: Theme.text_muted;
+        font-size: Theme.font_small;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    if root.action_text != "" : PrimaryButton {
+        text: root.action_text;
+        clicked => { root.action(); }
+    }
+}
