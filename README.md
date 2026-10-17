@@ -127,6 +127,7 @@ step_down = 8.0
 | [`docs/implementation-plan.md`](docs/implementation-plan.md) | 里程碑、工作分解、依赖清单、风险登记册 |
 | [`docs/fancontrol-internals.md`](docs/fancontrol-internals.md) | 对标实现的内部机制分析（仅用于行为规格研究） |
 | [`docs/rust-slint-feasibility.md`](docs/rust-slint-feasibility.md) | 技术选型可行性论证 |
+| [`docs/adr/`](docs/adr/) | 架构决策记录（含"评估过并否掉"的结论与证据） |
 
 ## 仓库结构
 

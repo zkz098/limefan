@@ -482,8 +482,13 @@ if up || down { prev = t; true } else { false }
 JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`OneWayHysteresis`、GPU 标识归一化）。
 
 ### M1.5 — 真实硬件（3 周）`m1.5-hardware`
-* [ ] `lhm-sidecar/`：.NET AOT 小 exe（`LibreHardwareMonitorLib`），导出 `list` / `snapshot` / `set` / `restore`
-* [ ] `limefan-backend-lhm`：命名管道客户端（协议 + 编码 + 一个能在 Linux 上跑的管道 mock）
+> 接入方式已定：**自研独立进程 sidecar**。为什么不复用现成的 `lhm-sys` / `lhm-client`
+> （结论：它们全族只读，没有 PWM 写入口），见 [ADR 0001](adr/0001-lhm-integration.md)。
+
+* [ ] `lhm-sidecar/`：.NET 小 exe（`LibreHardwareMonitorLib`），四个操作
+      `list` / `snapshot`（整机原子快照）/ `set { percent, force }` / `restore`
+* [ ] `limefan-backend-lhm`：命名管道客户端（协议 + 编码 + 一个能在 Linux 上跑的管道 mock，
+      协议本身用 Rust 写的假 sidecar 做端到端测试）
 * [ ] `limefan-sensors`：硬盘温度（Storage API）
 * [ ] CLI：`sample` / `set-duty` / `watch`，以及首次运行的硬件引导（从真实硬件生成配置模板）
 * [ ] `CalibrationScanner`：自动校准状态机（纯状态机，无硬件可单测）+ HIL 录制/回放夹具
@@ -627,6 +632,7 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 | Q3 | 便携模式是否需要 | 需要（企业环境 + 开发调试） | 已定 |
 | Q4 | 是否做 x86(32 位) 构建 | 不做（PawnIO 32 位支持有限） | 已定 |
 | Q5 | 是否内置 PawnIO 安装包 | 内置官方 `PawnIO_setup.exe` 并显式征得用户同意 | M2 |
+| Q8 | LHM 接入用现成的 `lhm-*` crate 还是自研 sidecar | **自研 sidecar**；`lhm-*` 全族只读，没有 PWM 写入口（见 [ADR 0001](adr/0001-lhm-integration.md)） | 已定 |
 | Q6 | WASM 插件是否进 1.0 | 不进，M5 才做 | 已定 |
 | Q7 | GPU 风扇控制是否进 1.0 | 不进（只做温度输入） | 已定 |
 

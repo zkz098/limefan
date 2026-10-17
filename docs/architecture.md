@@ -51,6 +51,9 @@ limefan-ui.exe        （Slint，非提权）
 ```
 
 * **单一写者**：全局命名互斥体保证同一时刻只有一个引擎在写寄存器。
+* 硬件后端有两种存在形式：**进程内**（自研 PawnIO，M2）与**独立进程**（LHM sidecar，M1.5）。
+  为什么 LHM 走独立进程、以及为什么不复用现成的 `lhm-*` crate：
+  [ADR 0001](adr/0001-lhm-integration.md)。
 * 为什么不像对标实现那样让 UI 直接持权：管理员权限的 UI 会带来 UAC 弹窗、
   拖放失效、输入法受限等问题，而且把驱动 IOCTL 暴露在交互式进程里。
 * 服务只暴露**语义化操作**（`SetManual`、`AssignCurve`、`LoadConfig`…），
