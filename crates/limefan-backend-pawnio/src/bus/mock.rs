@@ -18,6 +18,25 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{BusError, BusOp, RegisterBus};
 
+/// bank 选择寄存器的编号（写进索引口时表示"下一次写数据口是切 bank"）。
+pub const BANK_SELECT_REGISTER: u8 = 0x4E;
+
+/// 一个 BAR 的访问方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BarSpec {
+    pub base: u16,
+    /// `Some((索引口偏移, 数据口偏移))` = 这对端口是**分 bank 的索引/数据窗口**，
+    /// 也就是 Nuvoton 硬件监控 BAR 的样子：往索引口写寄存器号、往数据口读写值；
+    /// 往索引口写 `0x4E` 表示"下一次写数据口是切 bank"。
+    ///
+    /// `None` = 普通端口范围（一个地址一个字节）。
+    ///
+    /// **为什么 mock 要模拟这个**：不模拟的话，芯片驱动通过索引/数据口读到的
+    /// 永远只是"上一次写进数据口的字节"，于是所有芯片层的测试都变成假绿 ——
+    /// 第一版就是这样，温度读到 4 °C 而期望是 45 °C。
+    pub index_data: Option<(u16, u16)>,
+}
+
 /// 内存里的 Super I/O。
 #[derive(Debug, Clone)]
 pub struct MockBus {
@@ -25,8 +44,14 @@ pub struct MockBus {
     chip_ids: BTreeMap<u8, (u8, u8)>,
     /// (slot, LDN, reg) → 值。
     registers: BTreeMap<(u8, u8, u8), u8>,
-    /// (slot, LDN) → BAR 基址。
-    bars: BTreeMap<(u8, u8), u16>,
+    /// (slot, LDN) → BAR。
+    bars: BTreeMap<(u8, u8), BarSpec>,
+    /// BAR 基址 → 当前 bank。
+    bank: BTreeMap<u16, u8>,
+    /// BAR 基址 → 索引口当前的值。
+    index: BTreeMap<u16, u8>,
+    /// (BAR 基址, bank, 寄存器) → 值。
+    banked: BTreeMap<(u16, u8, u8), u8>,
     /// 端口空间。
     ports: BTreeMap<u16, u8>,
     /// 未定义寄存器的返回值。
@@ -59,6 +84,9 @@ impl MockBus {
             chip_ids: BTreeMap::new(),
             registers: BTreeMap::new(),
             bars: BTreeMap::new(),
+            bank: BTreeMap::new(),
+            index: BTreeMap::new(),
+            banked: BTreeMap::new(),
             ports: BTreeMap::new(),
             undefined: 0xFF,
             slot: None,
@@ -92,9 +120,32 @@ impl MockBus {
         self.registers.get(&(slot, ldn, reg)).copied()
     }
 
-    /// 注册一个 BAR（某个槽、某个 LDN 的基址）。
+    /// 注册硬件监控 BAR：索引口在 `base + 5`、数据口在 `base + 6`，分 bank 访问。
     pub fn add_bar(&mut self, slot: u8, ldn: u8, base: u16) {
-        self.bars.insert((slot, ldn), base);
+        self.bars.insert((slot, ldn), BarSpec { base, index_data: Some((0x05, 0x06)) });
+    }
+
+    /// 注册一个普通端口范围（不分 bank）。
+    pub fn add_plain_bar(&mut self, slot: u8, ldn: u8, base: u16) {
+        self.bars.insert((slot, ldn), BarSpec { base, index_data: None });
+    }
+
+    /// 直接设置一个"带 bank 的"扩展寄存器。
+    ///
+    /// `address` 的高字节是 bank、低字节是寄存器 —— 与芯片驱动的寻址方式一致。
+    pub fn set_banked(&mut self, base: u16, address: u16, value: u8) {
+        self.banked.insert((base, (address >> 8) as u8, (address & 0xFF) as u8), value);
+    }
+
+    /// 读一个"带 bank 的"扩展寄存器（测试断言用）。
+    #[must_use]
+    pub fn banked(&self, base: u16, address: u16) -> Option<u8> {
+        self.banked.get(&(base, (address >> 8) as u8, (address & 0xFF) as u8)).copied()
+    }
+
+    /// 找到某个端口所属的 BAR。
+    fn bar_for(&self, port: u16) -> Option<BarSpec> {
+        self.bars.values().copied().find(|spec| (spec.base & 0xFFF8) == (port & 0xFFF8))
     }
 
     /// 设置一个端口的值。
@@ -157,7 +208,18 @@ impl MockBus {
         if self.denied.contains(&port) {
             return false;
         }
-        // 真机的判定是"按 8 字节对齐后落在某个已发现的 BAR 里"。
+        // 模块的 `is_port_allowed` 特意放行了**当前配置端口对**（进/出配置模式的
+        // 键序列就是往它写的）与 ASUS EC 的两个固定端口。
+        if let Some(slot) = self.slot {
+            let config = 0x2E + 0x20 * u16::from(slot);
+            if port == config || port == config + 1 {
+                return true;
+            }
+        }
+        if port == 0x25C || port == 0x25D {
+            return true;
+        }
+        // 其余按真机的判定："8 字节对齐后落在某个已发现的 BAR 里"。
         self.allowed.contains(&(port & 0xFFF8))
     }
 }
@@ -186,10 +248,10 @@ impl RegisterBus for MockBus {
             None => return Err(BusError::Driver(format!("槽 {slot} 上没有芯片"))),
         }
         self.allowed.clear();
-        for ((bar_slot, _ldn), base) in &self.bars {
+        for ((bar_slot, _ldn), spec) in &self.bars {
             if *bar_slot == slot {
                 // 每个 BAR 按 8 字节对齐后整段允许（与 LpcIO 一致）。
-                self.allowed.insert(base & 0xFFF8);
+                self.allowed.insert(spec.base & 0xFFF8);
             }
         }
         self.record(BusOp::FindBars);
@@ -232,7 +294,23 @@ impl RegisterBus for MockBus {
                 reason: "不在已发现的 BAR 里".into(),
             });
         }
-        let value = self.ports.get(&port).copied().unwrap_or(self.undefined);
+        let value = match self.bar_for(port) {
+            Some(spec) => match spec.index_data {
+                Some((_index_off, data_off)) if port == spec.base + data_off => {
+                    let index = self.index.get(&spec.base).copied().unwrap_or(0);
+                    let bank = self.bank.get(&spec.base).copied().unwrap_or(0);
+                    if index == BANK_SELECT_REGISTER {
+                        bank
+                    } else {
+                        self.banked.get(&(spec.base, bank, index)).copied().unwrap_or(self.undefined)
+                    }
+                }
+                // 索引口本身没有"值"可读，真机上读它没有意义
+                Some((index_off, _data_off)) if port == spec.base + index_off => self.undefined,
+                _ => self.ports.get(&port).copied().unwrap_or(self.undefined),
+            },
+            None => self.ports.get(&port).copied().unwrap_or(self.undefined),
+        };
         self.record(BusOp::PioInb { port, value });
         Ok(value)
     }
@@ -245,9 +323,37 @@ impl RegisterBus for MockBus {
                 reason: "不在已发现的 BAR 里".into(),
             });
         }
-        self.ports.insert(port, value);
+        match self.bar_for(port) {
+            Some(spec) => match spec.index_data {
+                Some((index_off, data_off)) => {
+                    if port == spec.base + index_off {
+                        self.index.insert(spec.base, value);
+                    } else if port == spec.base + data_off {
+                        let index = self.index.get(&spec.base).copied().unwrap_or(0);
+                        if index == BANK_SELECT_REGISTER {
+                            self.bank.insert(spec.base, value);
+                        } else {
+                            let bank = self.bank.get(&spec.base).copied().unwrap_or(0);
+                            self.banked.insert((spec.base, bank, index), value);
+                        }
+                    } else {
+                        self.ports.insert(port, value);
+                    }
+                }
+                None => {
+                    self.ports.insert(port, value);
+                }
+            },
+            None => {
+                self.ports.insert(port, value);
+            }
+        }
         self.record(BusOp::PioOutb { port, value });
         Ok(())
+    }
+
+    fn access_log(&self) -> Option<&[BusOp]> {
+        Some(&self.log)
     }
 }
 
@@ -312,7 +418,8 @@ mod tests {
     #[test]
     fn ports_are_only_reachable_after_find_bars() {
         let mut bus = bus();
-        bus.add_bar(0, 0x0B, 0x0A00);
+        // 普通端口范围（不分 bank）—— 这一条测的是"允许范围"的逻辑
+        bus.add_plain_bar(0, 0x0B, 0x0A00);
         bus.select_slot(0).unwrap();
         // 还没 find_bars：真机上这里就是 ACCESS_DENIED
         assert!(matches!(bus.pio_inb(0x0A00).unwrap_err(), BusError::AccessDenied { .. }));

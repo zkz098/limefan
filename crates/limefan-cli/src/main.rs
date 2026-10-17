@@ -250,6 +250,21 @@ enum HardwareCommand {
         #[arg(long)]
         include_gpu: bool,
     },
+    /// 用**纯 Rust 后端**探测芯片并打印读数（不需要 sidecar/.NET）。
+    ///
+    /// 这是自研后端的验收入口：它把"认出了哪颗芯片、读到了什么"直接打出来，
+    /// 可以和 `hardware list`（LHM 后端）逐条对比。
+    Probe {
+        /// 把这次探测的寄存器对话录成 fixture（JSONL）。
+        #[arg(long, value_name = "FILE")]
+        record: Option<PathBuf>,
+        /// 只试一个 LPC 槽（0 或 1）；省略则两个都试。
+        #[arg(long)]
+        slot: Option<u8>,
+        /// 打印原始寄存器访问（排查"读到的值不对"时用）。
+        #[arg(long)]
+        trace: bool,
+    },
     /// 诊断：连得上吗？我的配置在这台机器上能用吗？
     Doctor {
         #[command(flatten)]
@@ -261,8 +276,10 @@ enum HardwareCommand {
 enum Backend {
     /// 内置模拟硬件（无需 sidecar，不碰真实硬件）。
     Fake,
-    /// LHM sidecar。
+    /// LHM sidecar（需要 .NET）。
     Lhm,
+    /// 纯 Rust 后端：自己通过 PawnIO 读 Super I/O（不需要 .NET）。
+    Pawnio,
 }
 
 /// 配置从哪来：显式路径 > 指定配置档 > 当前配置档（没有就建一个）。
@@ -845,6 +862,76 @@ fn hardware(
             println!("已交还固件：{id}");
             Ok(())
         }
+        HardwareCommand::Probe { record, slot, trace } => {
+            let mut hardware = limefan_backend_pawnio::PawnioHardware::new();
+            println!("后端：{}", limefan_backend_pawnio::hardware::BACKEND_NAME);
+            let opened = match &record {
+                Some(path) => {
+                    let mut header = limefan_backend_pawnio::bus::fixture::FixtureHeader::new(
+                        path.file_stem()
+                            .map_or_else(|| "pawnio-probe".into(), |s| s.to_string_lossy().to_string()),
+                        "pawnio",
+                    );
+                    header.notes =
+                        Some(format!("由 `limefan hardware probe --record` 在真机上录制（LPC 槽 {slot:?}）"));
+                    hardware.open_recording(header)
+                }
+                None => hardware.open(),
+            };
+            match opened {
+                Ok(()) => {}
+                Err(error) => {
+                    println!("✗ 打开失败：{error}");
+                    for warning in hardware.warnings() {
+                        println!("  · {warning}");
+                    }
+                    println!();
+                    println!("常见原因：");
+                    println!("  · PawnIO 没安装 —— 装完之后重启终端（PATH 要更新）");
+                    println!("  · 没以管理员身份运行 —— 打开设备需要管理员权限");
+                    println!("  · 芯片不支持 —— 用 `limefan hardware list` 看 LHM 认出了什么");
+                    return Err("PawnIO 后端不可用".into());
+                }
+            }
+            for warning in hardware.warnings() {
+                println!("  · {warning}");
+            }
+            let Some(driver) = hardware.driver() else {
+                return Err("打开成功但没有驱动实例（不该发生）".into());
+            };
+            println!();
+            println!("{}", driver.report());
+
+            // 读一次快照
+            println!("一次采样：");
+            let snapshot = hardware.refresh()?;
+            println!("  温度：");
+            for (id, value) in &snapshot.temps {
+                println!("    {:<40} {}", id, format_reading(*value, "%.1 °C"));
+            }
+            println!("  转速：");
+            for (id, value) in &snapshot.rpms {
+                println!("    {:<40} {}", id, format_reading(*value, "%.0 rpm"));
+            }
+            println!("  占空比（硬件报告）：");
+            for (id, value) in &snapshot.controls {
+                println!("    {:<40} {}", id, format_reading(*value, "%.1 %"));
+            }
+
+            if let Some(path) = &record {
+                let fixture = hardware.take_fixture().expect("录制中应当有 fixture");
+                fixture.write_jsonl(path)?;
+                println!();
+                println!("已录制 {} 条寄存器访问 → {}", fixture.ops.len(), path.display());
+                println!("把它放进 crates/limefan-backend-pawnio/tests/fixtures/ 就是回归资产：");
+                println!("  回放它不需要这块主板，也不需要 PawnIO。");
+            }
+            if trace {
+                println!();
+                println!("（--trace：本次没有单独记录端口访问；fixture 里是完整的对话）");
+            }
+            Ok(())
+        }
         HardwareCommand::Report => {
             let mut session = open_session(settings)?;
             println!("{}", session.hardware.fetch_report()?);
@@ -1391,6 +1478,11 @@ fn open_calibration_hardware(
             let session = open_session(settings)?;
             Ok((session.process, Box::new(session.hardware)))
         }
+        Backend::Pawnio => {
+            let mut hardware = limefan_backend_pawnio::PawnioHardware::new();
+            hardware.open()?;
+            Ok((None, Box::new(hardware)))
+        }
     }
 }
 
@@ -1557,6 +1649,38 @@ fn sim(
             let mut engine = Engine::new(Box::new(hardware), resolved.config)?;
             print_issues(&engine);
             drive(&mut engine, ticks, format, &inputs)
+        }
+        Backend::Pawnio => {
+            if script_path.is_some() {
+                eprintln!("提示：--script 只对 --backend fake 有效，已忽略。");
+            }
+            let inputs = curve_inputs(&resolved.config);
+            if apply && let Some(client) = engine {
+                eprintln!("⚠ --apply：引擎已经在运行，将通过它执行（不会再起一个）。");
+                return drive_through_engine(client, &resolved.config, ticks, format, &inputs);
+            }
+            if apply && !ctl.direct {
+                let _lock = ctl.take_engine_lock()?;
+            }
+            let mut hardware = limefan_backend_pawnio::PawnioHardware::new();
+            hardware.open()?;
+            for warning in hardware.warnings() {
+                eprintln!("  · {warning}");
+            }
+            if apply {
+                eprintln!("⚠ --apply：开始真实控制（退出时会把控制权交还固件）");
+                let mut engine = Engine::new(Box::new(hardware), resolved.config)?;
+                print_issues(&engine);
+                drive(&mut engine, ticks, format, &inputs)
+            } else {
+                eprintln!("（空跑模式：算出并打印，但不写寄存器。加 --apply 才真的控。）");
+                let mut engine = Engine::new(Box::new(DryRunHardware::new(hardware)), resolved.config)?;
+                print_issues(&engine);
+                drive(&mut engine, ticks, format, &inputs)?;
+                println!();
+                println!("空跑结束：没有写入任何寄存器。加 --apply 才会真的写。");
+                Ok(())
+            }
         }
         Backend::Lhm => {
             if script_path.is_some() {

@@ -22,14 +22,17 @@
 //! 为什么要读两次 0x60：真机上第一次读可能是残值，LHM 的做法是"读、等一下、再读"，
 //! 两次相同才认为是稳定值。这一点在 fixture 里表现为连续两条 `superioInw`。
 
+use limefan_backend_pawnio::PawnioHardware;
 use limefan_backend_pawnio::bus::fixture::{Fixture, FixtureHeader, Recorder, ReplayBus};
 use limefan_backend_pawnio::bus::mock::MockBus;
+use limefan_backend_pawnio::superio::lpc::{HARDWARE_MONITOR_LDN as LDN, reg};
 use limefan_backend_pawnio::{BusError, BusOp, RegisterBus};
+use limefan_engine::hardware::Hardware;
 
 /// NCT6701D 的芯片 ID 与版本（0xD8 / 0x06）。
 const NCT6701D_ID: u8 = 0xD8;
 const NCT6701D_REVISION: u8 = 0x06;
-/// 硬件监控逻辑设备号。
+/// 硬件监控逻辑设备号（与驱动里的是同一个值）。
 const HARDWARE_MONITOR_LDN: u8 = 0x0B;
 
 /// 认出来的芯片。
@@ -106,7 +109,7 @@ fn modeled_nct6701d() -> MockBus {
     bus.set_register(0, HARDWARE_MONITOR_LDN, 0x23, 0xFF);
     bus.set_register(0, HARDWARE_MONITOR_LDN, 0x24, 0xFF);
     // BAR：真机上是 find_bars 自己发现的，这里手工登记一个
-    bus.add_bar(0, HARDWARE_MONITOR_LDN, 0x0A00);
+    bus.add_bar(0, LDN, 0x0A00);
     // 基址里放几个寄存器，模拟"读得到温度/转速"
     bus.set_port(0x0A00, 0x64); // 温度寄存器（0x64 = 100 °C 的原始值）
     bus.set_port(0x0A20, 0x03); // 转速高字节
@@ -205,4 +208,98 @@ fn a_fintek_vendor_id_is_rejected() {
     bus.set_register(0, HARDWARE_MONITOR_LDN, 0x24, 0x34);
     let error = probe(&mut bus).unwrap_err();
     assert!(error.to_string().contains("Fintek"), "{error}");
+}
+
+// ---------------------------------------------------------------- 端到端
+
+/// 一台"完整的" NCT6701D 机器：初始化要用的配置寄存器 + 温度/转速/PWM 寄存器。
+///
+/// 与 `src/superio/nct67xx.rs` 的单元测试用同一份建模数据 —— 这里多的是
+/// **把整条链路接起来**：fixture → 回放 → `PawnioHardware` → 读数。
+fn full_machine() -> MockBus {
+    let mut bus = MockBus::new();
+    bus.add_chip(0, NCT6701D_ID, NCT6701D_REVISION);
+    bus.set_register(0, LDN, reg::DEVICE_ACTIVATE, 1);
+    bus.set_register(0, LDN, reg::BASE_ADDRESS, 0x00);
+    bus.set_register(0, LDN, reg::BASE_ADDRESS + 1, 0x00);
+    bus.set_register(0, LDN, reg::ALTERNATE_BASE_ADDRESS, 0x0A);
+    bus.set_register(0, LDN, reg::ALTERNATE_BASE_ADDRESS + 1, 0x00);
+    bus.set_register(0, LDN, reg::VENDOR_ID, 0xFF);
+    bus.set_register(0, LDN, reg::VENDOR_ID + 1, 0xFF);
+    bus.add_bar(0, LDN, 0x0A00);
+
+    // 温度：CPUTIN 45 °C、SYSTIN 40 °C、AUXTIN0 故障（0xA0）
+    bus.set_banked(0x0A00, 0x0491, 45);
+    bus.set_banked(0x0A00, 0x0490, 40);
+    bus.set_banked(0x0A00, 0x0492, 0xA0);
+    // 转速 0：1000 rpm（13 位计数 1350 = 0x546 → high 0x2A、low 0x06）
+    bus.set_banked(0x0A00, 0x04B0, 0x2A);
+    bus.set_banked(0x0A00, 0x04B1, 0x06);
+    // 转速 1：没接
+    bus.set_banked(0x0A00, 0x04B2, 0xFF);
+    bus.set_banked(0x0A00, 0x04B3, 0xFF);
+    // 占空比读数：控制点 0 = 50%
+    bus.set_banked(0x0A00, 0x0001, 128);
+    bus
+}
+
+/// 整条链路：建模机器 → 录制 → 写成 fixture → 回放 → 后端读数一致。
+///
+/// 这就是 b4 的验收形态：**回放不需要那块主板，也不需要 PawnIO**。
+/// 真机上用 `limefan hardware probe --record FILE` 录一份，替换掉这里的建模版本，
+/// 就得到了这块芯片的回归资产。
+#[test]
+fn a_recorded_session_replays_into_the_same_readings() {
+    // 1) 录一段完整会话（初始化 + 探测 + 一次采样）
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorder = Recorder::with_sink(full_machine(), std::sync::Arc::clone(&sink));
+    let mut hardware = PawnioHardware::from_bus(Box::new(recorder));
+    assert!(hardware.failure().is_none(), "打开失败：{:?}", hardware.failure());
+    assert_eq!(hardware.chip(), Some("Nuvoton NCT6701D"));
+
+    let snapshot = hardware.refresh().expect("采样");
+    assert_eq!(snapshot.temps["/lpc/nct6701d/0/temperature/1"], Some(45.0));
+    assert_eq!(snapshot.temps["/lpc/nct6701d/0/temperature/2"], Some(40.0));
+    let rpm = snapshot.rpms["/lpc/nct6701d/0/fan/0"].unwrap();
+    assert!((rpm - 1000.0).abs() < 1.0, "{rpm}");
+    assert_eq!(snapshot.rpms["/lpc/nct6701d/0/fan/1"], Some(0.0));
+
+    // 2) 写成 fixture
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nct6701d-session.jsonl");
+    let ops = sink.lock().unwrap().clone();
+    assert!(ops.len() > 50, "一次完整会话应当有几十条访问，实际 {}", ops.len());
+    Fixture::new(FixtureHeader::new("nct6701d-session", "modeled"), ops).write_jsonl(&path).unwrap();
+
+    // 3) 回放：不需要硬件，读数必须一致
+    let replayed_bus = ReplayBus::from_jsonl(&path).unwrap();
+    let mut replayed = PawnioHardware::from_bus(Box::new(replayed_bus));
+    assert!(replayed.failure().is_none(), "回放失败：{:?}", replayed.failure());
+    assert_eq!(replayed.chip(), Some("Nuvoton NCT6701D"));
+    let replayed_snapshot = replayed.refresh().expect("回放采样");
+    assert_eq!(replayed_snapshot.temps, snapshot.temps);
+    assert_eq!(replayed_snapshot.rpms, snapshot.rpms);
+    assert_eq!(replayed_snapshot.controls, snapshot.controls);
+}
+
+/// 回放时驱动被改坏（多读一个寄存器）必须被发现，而不是静默通过。
+#[test]
+fn a_driver_change_is_caught_by_the_replay() {
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorder = Recorder::with_sink(full_machine(), std::sync::Arc::clone(&sink));
+    let mut hardware = PawnioHardware::from_bus(Box::new(recorder));
+    hardware.refresh().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let ops = sink.lock().unwrap().clone();
+    Fixture::new(FixtureHeader::new("session", "modeled"), ops).write_jsonl(&path).unwrap();
+
+    // 回放到一半就停（模拟"驱动少做了事"）：只做第一步
+    let mut bus = ReplayBus::from_jsonl(&path).unwrap();
+    bus.select_slot(0).unwrap();
+    assert!(!bus.is_finished(), "录音还剩很多没被用到");
+    assert!(bus.unconsumed().len() > 10);
+    let fixture = Fixture::read_jsonl(&path).unwrap();
+    let divergence = fixture.first_divergence(bus.seen()).expect("少做了事必须能被发现");
+    assert!(divergence.contains("但驱动没有再访问总线"), "{divergence}");
 }

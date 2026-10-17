@@ -40,9 +40,13 @@
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
 pub mod bus;
+pub mod hardware;
 pub mod pawnio;
+pub mod superio;
 
 pub use bus::{BusError, BusOp, RegisterBus};
+pub use hardware::PawnioHardware;
 pub use pawnio::error::{PawnIoDevice, PawnIoError, Status};
 pub use pawnio::ffi::{FakePawnIo, LibloadingApi, PawnIoApi};
 pub use pawnio::modules::{self, ModuleBlob};
+pub use superio::{Chip, ChipFamily, Identified, Lpc, Nct67xx};

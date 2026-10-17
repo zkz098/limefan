@@ -119,6 +119,15 @@ pub trait RegisterBus: Send + Debug {
 
     /// 往一个**已发现的 BAR** 里写字节。
     fn pio_outb(&mut self, port: u16, value: u8) -> Result<(), BusError>;
+
+    /// 访问日志 —— 如果这个实现记录的话（[`mock::MockBus`] 与
+    /// [`fixture::Recorder`] 记录）。真机实现返回 `None`。
+    ///
+    /// 存在的理由：测试要断言"驱动到底往哪些端口写了什么"，而这正是芯片驱动
+    /// 最容易错的地方。
+    fn access_log(&self) -> Option<&[BusOp]> {
+        None
+    }
 }
 
 /// 便利方法：把连续几个寄存器读成一个字节数组。

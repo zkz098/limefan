@@ -652,6 +652,8 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 | 17 | release profile 用 `panic = "abort"` | `catch_unwind` 失效（"panic 后交还控制权再继续跑"变成不可能），而且 `Drop` 不运行 —— `Engine::drop` 是"交还固件"的最后一道保险，风扇会锁在我们最后写入的转速上 | 工作区 `Cargo.toml` 里的注释 + `a_panic_does_not_take_the_control_loop_with_it` |
 | 18 | 守护进程先起 sidecar 并连上（引擎构造需要清单），再把子进程交给监督者 | 监督者以为"还没有子进程"而再起一个：两个 sidecar 抢同一个管道名，其中一个必然失败 | `Supervisor::with_initial_child` |
 | 19 | mock 总线把 `superio_inw` 实现成两次 `superio_inb`，于是**把内部实现也记进了访问日志** | mock 录出来的 fixture 与真机录出来的对不上（真机是一次 ioctl），fixture 之间没法互相替换 —— 而"用 mock 生成的 fixture 校验真机格式"正是这套机制的意义 | `recording_the_modeled_machine_reproduces_the_checked_in_fixture`（golden 文件测试） |
+| 20 | `MockBus` 只模拟"一个地址一个字节"，没有模拟 BAR 里**分 bank 的索引/数据窗口** | 芯片驱动通过索引/数据口读到的永远是"上一次写进数据口的字节"，于是所有芯片层测试都是假绿（温度读到 4 °C 而期望 45 °C）—— mock 不忠实的代价是整层测试失去意义 | `superio::nct67xx` 的全部测试 + `a_recorded_session_replays_into_the_same_readings` |
+| 21 | 温度探测只记下"这一路的源"，没记"这一路该从哪个寄存器读" | 真机的"源寄存器"会把值**重定向**到另一个表项上；每 tick 重读时按声明寄存器读，就会读到另一个通道的温度 | `a_source_is_only_claimed_once` |
 
 ## 10. 风险登记册
 

@@ -174,6 +174,11 @@ impl Fixture {
 pub struct Recorder<B: RegisterBus> {
     inner: B,
     ops: Vec<BusOp>,
+    /// 同时把每一条操作写进这里。
+    ///
+    /// 存在的理由：探测时**驱动会拿走总线的所有权**，之后我们就再也拿不回
+    /// `Recorder` 了。想让宿主还能拿到 fixture，就得有一个共享的出口。
+    sink: Option<std::sync::Arc<std::sync::Mutex<Vec<BusOp>>>>,
 }
 
 impl<B: RegisterBus> std::fmt::Debug for Recorder<B> {
@@ -185,7 +190,24 @@ impl<B: RegisterBus> std::fmt::Debug for Recorder<B> {
 impl<B: RegisterBus> Recorder<B> {
     #[must_use]
     pub fn new(inner: B) -> Self {
-        Self { inner, ops: Vec::new() }
+        Self { inner, ops: Vec::new(), sink: None }
+    }
+
+    /// 同时把操作写进一个共享缓冲。宿主保留这个缓冲就能在交出总线之后
+    /// 依然拿到完整的录音。
+    #[must_use]
+    pub fn with_sink(inner: B, sink: std::sync::Arc<std::sync::Mutex<Vec<BusOp>>>) -> Self {
+        Self { inner, ops: Vec::new(), sink: Some(sink) }
+    }
+
+    /// 记一条操作（内部用）。
+    fn push(&mut self, op: BusOp) {
+        if let Some(sink) = &self.sink
+            && let Ok(mut sink) = sink.lock()
+        {
+            sink.push(op.clone());
+        }
+        self.ops.push(op);
     }
 
     /// 已经录了多少条。
@@ -208,6 +230,11 @@ impl<B: RegisterBus> Recorder<B> {
     /// 清空录音（探测完之后接着录"读数"那一段）。
     pub fn clear(&mut self) {
         self.ops.clear();
+        if let Some(sink) = &self.sink
+            && let Ok(mut sink) = sink.lock()
+        {
+            sink.clear();
+        }
     }
 
     /// 取回内层总线。
@@ -231,44 +258,48 @@ impl<B: RegisterBus> Recorder<B> {
 impl<B: RegisterBus> RegisterBus for Recorder<B> {
     fn select_slot(&mut self, slot: u8) -> Result<(), BusError> {
         self.inner.select_slot(slot)?;
-        self.ops.push(BusOp::SelectSlot { slot });
+        self.push(BusOp::SelectSlot { slot });
         Ok(())
     }
 
     fn find_bars(&mut self) -> Result<(), BusError> {
         self.inner.find_bars()?;
-        self.ops.push(BusOp::FindBars);
+        self.push(BusOp::FindBars);
         Ok(())
     }
 
     fn superio_inb(&mut self, reg: u8) -> Result<u8, BusError> {
         let value = self.inner.superio_inb(reg)?;
-        self.ops.push(BusOp::SuperioInb { reg, value });
+        self.push(BusOp::SuperioInb { reg, value });
         Ok(value)
     }
 
     fn superio_inw(&mut self, reg: u8) -> Result<u16, BusError> {
         let value = self.inner.superio_inw(reg)?;
-        self.ops.push(BusOp::SuperioInw { reg, value });
+        self.push(BusOp::SuperioInw { reg, value });
         Ok(value)
     }
 
     fn superio_outb(&mut self, reg: u8, value: u8) -> Result<(), BusError> {
         self.inner.superio_outb(reg, value)?;
-        self.ops.push(BusOp::SuperioOutb { reg, value });
+        self.push(BusOp::SuperioOutb { reg, value });
         Ok(())
     }
 
     fn pio_inb(&mut self, port: u16) -> Result<u8, BusError> {
         let value = self.inner.pio_inb(port)?;
-        self.ops.push(BusOp::PioInb { port, value });
+        self.push(BusOp::PioInb { port, value });
         Ok(value)
     }
 
     fn pio_outb(&mut self, port: u16, value: u8) -> Result<(), BusError> {
         self.inner.pio_outb(port, value)?;
-        self.ops.push(BusOp::PioOutb { port, value });
+        self.push(BusOp::PioOutb { port, value });
         Ok(())
+    }
+
+    fn access_log(&self) -> Option<&[BusOp]> {
+        Some(&self.ops)
     }
 }
 
@@ -425,14 +456,16 @@ mod tests {
         let mut bus = MockBus::new();
         bus.add_chip(0, 0xD4, 0x51);
         bus.add_bar(0, 0x0B, 0x0A00);
-        bus.set_port(0x0A05, 0x42);
+        // BAR 里是个"分 bank 的索引/数据窗口"：bank 0、寄存器 0 放 0x42
+        bus.set_banked(0x0A00, 0x0000, 0x42);
 
         let mut recorder = Recorder::new(bus);
         recorder.select_slot(0).unwrap();
         assert_eq!(recorder.superio_inb(0x20).unwrap(), 0xD4);
         recorder.find_bars().unwrap();
         recorder.superio_outb(0x07, 0x0B).unwrap();
-        assert_eq!(recorder.pio_inb(0x0A05).unwrap(), 0x42);
+        // 读数据口（索引口此时是 0 → bank 0 的寄存器 0）
+        assert_eq!(recorder.pio_inb(0x0A06).unwrap(), 0x42);
         let header = FixtureHeader {
             machine: Some("测试主板".into()),
             ..FixtureHeader::new("nct6701d-probe", "pawnio")
@@ -474,7 +507,7 @@ mod tests {
         assert_eq!(bus.superio_inb(0x20).unwrap(), 0xD4);
         bus.find_bars().unwrap();
         bus.superio_outb(0x07, 0x0B).unwrap();
-        assert_eq!(bus.pio_inb(0x0A05).unwrap(), 0x42);
+        assert_eq!(bus.pio_inb(0x0A06).unwrap(), 0x42);
         assert!(bus.is_finished());
         assert!(bus.unconsumed().is_empty());
         assert_eq!(bus.header().name, "nct6701d-probe");
@@ -485,7 +518,7 @@ mod tests {
     fn replaying_a_different_order_is_an_error() {
         let mut bus = ReplayBus::new(record());
         bus.select_slot(0).unwrap();
-        let error = bus.pio_inb(0x0A05).unwrap_err();
+        let error = bus.pio_inb(0x0A06).unwrap_err();
         let text = error.to_string();
         assert!(text.contains("第 2 条"), "{text}");
         assert!(text.contains("superio_inb"), "要说清期望什么：{text}");
@@ -508,7 +541,7 @@ mod tests {
         bus.superio_inb(0x20).unwrap();
         bus.find_bars().unwrap();
         bus.superio_outb(0x07, 0x0B).unwrap();
-        bus.pio_inb(0x0A05).unwrap();
+        bus.pio_inb(0x0A06).unwrap();
         let error = bus.superio_inb(0x21).unwrap_err();
         assert!(error.to_string().contains("录音结束"), "{error}");
     }
@@ -539,8 +572,26 @@ mod tests {
         bus.superio_inb(0x20).unwrap();
         bus.find_bars().unwrap();
         bus.superio_outb(0x07, 0x0B).unwrap();
-        bus.pio_inb(0x0A05).unwrap();
+        bus.pio_inb(0x0A06).unwrap();
         assert_eq!(fixture.first_divergence(bus.seen()), None);
+    }
+
+    /// 共享出口：交出总线之后宿主仍然能拿到完整录音。
+    #[test]
+    fn a_sink_keeps_recording_after_the_bus_is_handed_over() {
+        let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut bus = MockBus::new();
+        bus.add_chip(0, 0xD4, 0x51);
+        bus.add_bar(0, 0x0B, 0x0A00);
+        let mut recorder = Recorder::with_sink(bus, std::sync::Arc::clone(&sink));
+        recorder.select_slot(0).unwrap();
+        recorder.find_bars().unwrap();
+        // 模拟"总线被交出去"：只保留 sink
+        drop(recorder);
+        let ops = sink.lock().unwrap().clone();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].describe(), "select_slot(0)");
+        assert_eq!(ops[1].describe(), "find_bars()");
     }
 
     #[test]
