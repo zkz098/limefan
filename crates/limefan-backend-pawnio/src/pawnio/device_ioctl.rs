@@ -204,10 +204,7 @@ impl DeviceApi {
         }
         #[cfg(not(windows))]
         {
-            Err(PawnIoError::LibraryUnavailable {
-                path: DEVICE_PATH.to_string(),
-                message: "这个平台没有 PawnIO 设备（Super I/O 只存在于 x86 主板上）".into(),
-            })
+            Err(PawnIoError::Device("这个平台没有 PawnIO 设备（Super I/O 只存在于 x86 主板上）".into()))
         }
     }
 
@@ -265,10 +262,7 @@ impl PawnIoApi for DeviceApi {
         }
         #[cfg(not(windows))]
         {
-            Err(PawnIoError::LibraryUnavailable {
-                path: self.path.clone(),
-                message: "这个平台没有 PawnIO 设备".into(),
-            })
+            Err(PawnIoError::Device("这个平台没有 PawnIO 设备".into()))
         }
     }
 
@@ -298,10 +292,7 @@ impl PawnIoApi for DeviceApi {
         #[cfg(not(windows))]
         {
             let _ = (&request, &mut raw);
-            Err(PawnIoError::LibraryUnavailable {
-                path: self.path.clone(),
-                message: "这个平台没有 PawnIO 设备".into(),
-            })
+            Err(PawnIoError::Device("这个平台没有 PawnIO 设备".into()))
         }
     }
 

@@ -22,19 +22,32 @@ use super::{BusError, BusOp, RegisterBus};
 pub const BANK_SELECT_REGISTER: u8 = 0x4E;
 
 /// 一个 BAR 的访问方式。
+///
+/// **为什么 mock 必须忠实模拟这些**：不模拟的话，芯片驱动通过索引/数据口读到的
+/// 永远只是"上一次写进数据口的字节"，于是所有芯片层的测试都变成假绿 ——
+/// 第一版就是这样，温度读到 4 °C 而期望是 45 °C。后来 EC 空间那一套又踩了同一个坑。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarKind {
+    /// 普通端口范围：一个地址一个字节。
+    Plain,
+    /// 分 bank 的索引/数据窗口（NCT67xx 的硬件监控 BAR）：
+    /// 往索引口写寄存器号、往数据口读写值；往索引口写 `0x4E` 表示"下一次写数据口是切 bank"。
+    IndexData { index_offset: u16, data_offset: u16 },
+    /// EC 空间（NCT668x）：页 / 索引 / 数据三个端口，而且**访问前要先抢到它**
+    /// （页端口读回空闲标志才能用，用完写回空闲标志）。
+    EcSpace { page_offset: u16, index_offset: u16, data_offset: u16 },
+}
+
+impl BarKind {
+    /// EC 空间里"空闲"的标志值。
+    pub const EC_IDLE: u8 = 0xFF;
+}
+
+/// 一个 BAR。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BarSpec {
     pub base: u16,
-    /// `Some((索引口偏移, 数据口偏移))` = 这对端口是**分 bank 的索引/数据窗口**，
-    /// 也就是 Nuvoton 硬件监控 BAR 的样子：往索引口写寄存器号、往数据口读写值；
-    /// 往索引口写 `0x4E` 表示"下一次写数据口是切 bank"。
-    ///
-    /// `None` = 普通端口范围（一个地址一个字节）。
-    ///
-    /// **为什么 mock 要模拟这个**：不模拟的话，芯片驱动通过索引/数据口读到的
-    /// 永远只是"上一次写进数据口的字节"，于是所有芯片层的测试都变成假绿 ——
-    /// 第一版就是这样，温度读到 4 °C 而期望是 45 °C。
-    pub index_data: Option<(u16, u16)>,
+    pub kind: BarKind,
 }
 
 /// 内存里的 Super I/O。
@@ -52,6 +65,12 @@ pub struct MockBus {
     index: BTreeMap<u16, u8>,
     /// (BAR 基址, bank, 寄存器) → 值。
     banked: BTreeMap<(u16, u8, u8), u8>,
+    /// BAR 基址 → EC 空间的当前页。
+    ec_page: BTreeMap<u16, u8>,
+    /// (BAR 基址, 页, 索引) → 值。
+    ec: BTreeMap<(u16, u8, u8), u8>,
+    /// EC 空间被别人占着（测试"等空闲"的超时路径用）。
+    ec_busy: BTreeSet<u16>,
     /// 端口空间。
     ports: BTreeMap<u16, u8>,
     /// 未定义寄存器的返回值。
@@ -87,6 +106,9 @@ impl MockBus {
             bank: BTreeMap::new(),
             index: BTreeMap::new(),
             banked: BTreeMap::new(),
+            ec_page: BTreeMap::new(),
+            ec: BTreeMap::new(),
+            ec_busy: BTreeSet::new(),
             ports: BTreeMap::new(),
             undefined: 0xFF,
             slot: None,
@@ -122,12 +144,46 @@ impl MockBus {
 
     /// 注册硬件监控 BAR：索引口在 `base + 5`、数据口在 `base + 6`，分 bank 访问。
     pub fn add_bar(&mut self, slot: u8, ldn: u8, base: u16) {
-        self.bars.insert((slot, ldn), BarSpec { base, index_data: Some((0x05, 0x06)) });
+        self.bars.insert(
+            (slot, ldn),
+            BarSpec { base, kind: BarKind::IndexData { index_offset: 0x05, data_offset: 0x06 } },
+        );
     }
 
     /// 注册一个普通端口范围（不分 bank）。
     pub fn add_plain_bar(&mut self, slot: u8, ldn: u8, base: u16) {
-        self.bars.insert((slot, ldn), BarSpec { base, index_data: None });
+        self.bars.insert((slot, ldn), BarSpec { base, kind: BarKind::Plain });
+    }
+
+    /// 注册 EC 空间（NCT668x）：页/索引/数据在 `base + 4/5/6`。
+    pub fn add_ec_bar(&mut self, slot: u8, ldn: u8, base: u16) {
+        self.bars.insert(
+            (slot, ldn),
+            BarSpec {
+                base,
+                kind: BarKind::EcSpace { page_offset: 0x04, index_offset: 0x05, data_offset: 0x06 },
+            },
+        );
+    }
+
+    /// 设置一个 EC 寄存器（`address` 的高字节是页、低字节是索引）。
+    pub fn set_ec(&mut self, base: u16, address: u16, value: u8) {
+        self.ec.insert((base, (address >> 8) as u8, (address & 0xFF) as u8), value);
+    }
+
+    /// 读一个 EC 寄存器（测试断言用）。
+    #[must_use]
+    pub fn ec(&self, base: u16, address: u16) -> Option<u8> {
+        self.ec.get(&(base, (address >> 8) as u8, (address & 0xFF) as u8)).copied()
+    }
+
+    /// 让 EC 空间看起来"被别人占着"（测试等空闲的超时路径）。
+    pub fn set_ec_busy(&mut self, base: u16, busy: bool) {
+        if busy {
+            self.ec_busy.insert(base);
+        } else {
+            self.ec_busy.remove(&base);
+        }
     }
 
     /// 直接设置一个"带 bank 的"扩展寄存器。
@@ -162,6 +218,16 @@ impl MockBus {
     /// 让这些端口一直返回"拒绝访问"。
     pub fn deny_ports(&mut self, ports: impl IntoIterator<Item = u16>) {
         self.denied.extend(ports);
+    }
+
+    /// 把已注册的 BAR 都换成"普通端口范围"（某些测试只关心端口读写）。
+    #[must_use]
+    pub fn into_plain(self) -> Self {
+        let mut bars = self.bars;
+        for spec in bars.values_mut() {
+            spec.kind = BarKind::Plain;
+        }
+        Self { bars, ..self }
     }
 
     /// 访问日志。
@@ -299,19 +365,36 @@ impl RegisterBus for MockBus {
             });
         }
         let value = match self.bar_for(port) {
-            Some(spec) => match spec.index_data {
-                Some((_index_off, data_off)) if port == spec.base + data_off => {
-                    let index = self.index.get(&spec.base).copied().unwrap_or(0);
-                    let bank = self.bank.get(&spec.base).copied().unwrap_or(0);
-                    if index == BANK_SELECT_REGISTER {
-                        bank
+            Some(spec) => match spec.kind {
+                BarKind::IndexData { index_offset, data_offset } => {
+                    if port == spec.base + data_offset {
+                        let index = self.index.get(&spec.base).copied().unwrap_or(0);
+                        let bank = self.bank.get(&spec.base).copied().unwrap_or(0);
+                        if index == BANK_SELECT_REGISTER {
+                            bank
+                        } else {
+                            self.banked.get(&(spec.base, bank, index)).copied().unwrap_or(self.undefined)
+                        }
+                    } else if port == spec.base + index_offset {
+                        // 索引口本身没有"值"可读，真机上读它没有意义
+                        self.undefined
                     } else {
-                        self.banked.get(&(spec.base, bank, index)).copied().unwrap_or(self.undefined)
+                        self.ports.get(&port).copied().unwrap_or(self.undefined)
                     }
                 }
-                // 索引口本身没有"值"可读，真机上读它没有意义
-                Some((index_off, _data_off)) if port == spec.base + index_off => self.undefined,
-                _ => self.ports.get(&port).copied().unwrap_or(self.undefined),
+                BarKind::EcSpace { page_offset, data_offset, .. } => {
+                    if port == spec.base + page_offset {
+                        // 页端口读回的是"空闲标志"：被占着时返回一个非 0xFF 的值
+                        if self.ec_busy.contains(&spec.base) { 0x00 } else { BarKind::EC_IDLE }
+                    } else if port == spec.base + data_offset {
+                        let page = self.ec_page.get(&spec.base).copied().unwrap_or(0);
+                        let index = self.index.get(&spec.base).copied().unwrap_or(0);
+                        self.ec.get(&(spec.base, page, index)).copied().unwrap_or(self.undefined)
+                    } else {
+                        self.ports.get(&port).copied().unwrap_or(self.undefined)
+                    }
+                }
+                BarKind::Plain => self.ports.get(&port).copied().unwrap_or(self.undefined),
             },
             None => self.ports.get(&port).copied().unwrap_or(self.undefined),
         };
@@ -328,11 +411,11 @@ impl RegisterBus for MockBus {
             });
         }
         match self.bar_for(port) {
-            Some(spec) => match spec.index_data {
-                Some((index_off, data_off)) => {
-                    if port == spec.base + index_off {
+            Some(spec) => match spec.kind {
+                BarKind::IndexData { index_offset, data_offset } => {
+                    if port == spec.base + index_offset {
                         self.index.insert(spec.base, value);
-                    } else if port == spec.base + data_off {
+                    } else if port == spec.base + data_offset {
                         let index = self.index.get(&spec.base).copied().unwrap_or(0);
                         if index == BANK_SELECT_REGISTER {
                             self.bank.insert(spec.base, value);
@@ -344,7 +427,25 @@ impl RegisterBus for MockBus {
                         self.ports.insert(port, value);
                     }
                 }
-                None => {
+                BarKind::EcSpace { page_offset, index_offset, data_offset } => {
+                    if port == spec.base + page_offset {
+                        // 写空闲标志 = 释放；写别的值 = 切页
+                        if value == BarKind::EC_IDLE {
+                            self.ec_busy.remove(&spec.base);
+                        } else {
+                            self.ec_page.insert(spec.base, value);
+                        }
+                    } else if port == spec.base + index_offset {
+                        self.index.insert(spec.base, value);
+                    } else if port == spec.base + data_offset {
+                        let page = self.ec_page.get(&spec.base).copied().unwrap_or(0);
+                        let index = self.index.get(&spec.base).copied().unwrap_or(0);
+                        self.ec.insert((spec.base, page, index), value);
+                    } else {
+                        self.ports.insert(port, value);
+                    }
+                }
+                BarKind::Plain => {
                     self.ports.insert(port, value);
                 }
             },

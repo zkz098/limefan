@@ -411,3 +411,47 @@ fn the_real_fixture_shows_the_ldn_being_reselected_after_find_bars() {
         "{after:?}"
     );
 }
+
+// --------------------------------------------------- b6：--backend auto 的判据
+
+/// `--backend auto` 的决策必须能解释自己，而且**没验证过的芯片要用 LHM**。
+///
+/// 这一条是 B1 的教训换来的：LHM 0.9.6 对 NCT6701D 用错了寄存器表，而
+/// "表来自上游"并不等于"表对这颗芯片是对的"。所以 auto 不能盲目相信我们自己的表。
+#[test]
+fn auto_prefers_verified_chips_and_explains_itself() {
+    // 真机 fixture 里的那颗芯片是验证过的 → 选纯 Rust
+    let decision = limefan_backend_pawnio::hardware::decide_backend();
+    // 在没有 PawnIO 的机器上（CI）它会选 LHM 并说明打不开 —— 两种都是合法结果
+    assert!(!decision.reason.is_empty(), "决策必须说明理由");
+    match decision.choice {
+        limefan_backend_pawnio::hardware::BackendChoice::Pawnio => {
+            assert_eq!(decision.chip.as_deref(), Some("Nuvoton NCT6701D"));
+            assert!(decision.reason.contains("验证过"), "{}", decision.reason);
+        }
+        limefan_backend_pawnio::hardware::BackendChoice::Lhm => {
+            assert!(
+                decision.reason.contains("打不开") || decision.reason.contains("没有"),
+                "选了 LHM 就要说清为什么：{}",
+                decision.reason
+            );
+        }
+    }
+}
+
+/// 可信度决定 auto 的选择 —— 这是纯逻辑，可以在 Linux 上直接验。
+#[test]
+fn confidence_drives_the_auto_choice() {
+    use limefan_backend_pawnio::superio::nct67xx::Confidence;
+    // 验证过 → 可以写、而且 auto 会选它
+    assert!(Confidence::Verified("测试机").can_write());
+    assert!(Confidence::Verified("测试机").is_verified());
+    assert!(Confidence::Verified("测试机").describe().contains("测试机"));
+    // 没验证过 → 能写，但 auto 不用它
+    assert!(Confidence::Unverified.can_write());
+    assert!(!Confidence::Unverified.is_verified());
+    assert!(Confidence::Unverified.describe().contains("尚未"));
+    // 只读 → 不能写
+    assert!(!Confidence::ReadOnly("测试理由").can_write());
+    assert!(!Confidence::ReadOnly("测试理由").is_verified());
+}

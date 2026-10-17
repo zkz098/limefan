@@ -250,6 +250,8 @@ enum HardwareCommand {
         #[arg(long)]
         include_gpu: bool,
     },
+    /// 打印 `--backend auto` 会选哪个后端、以及为什么。
+    Backend,
     /// 把两个后端的读数**逐条对比**（B1 的验收工具）。
     ///
     /// 同时打开 LHM sidecar 与纯 Rust 后端，各采一次，按传感器 id 配对比较。
@@ -300,6 +302,8 @@ enum Backend {
     Lhm,
     /// 纯 Rust 后端：自己通过 PawnIO 读 Super I/O（不需要 .NET）。
     Pawnio,
+    /// 自动选：能打开纯 Rust 后端、而且这颗芯片的表验证过就用它，否则用 LHM。
+    Auto,
 }
 
 /// 配置从哪来：显式路径 > 指定配置档 > 当前配置档（没有就建一个）。
@@ -1072,6 +1076,21 @@ fn hardware(
             println!("已交还固件：{id}");
             Ok(())
         }
+        HardwareCommand::Backend => {
+            let decision = limefan_backend_pawnio::hardware::decide_backend();
+            println!("--backend auto 的选择：{}", decision.choice.label());
+            match &decision.chip {
+                Some(chip) => println!("认出来的芯片：{chip}"),
+                None => println!("认出来的芯片：（没有 —— 纯 Rust 后端没打开成功）"),
+            }
+            println!("理由：{}", decision.reason);
+            println!();
+            println!("强制指定：");
+            println!("  --backend pawnio    纯 Rust（不需要 .NET；表没验证过时自己承担风险）");
+            println!("  --backend lhm        LHM sidecar（需要 .NET）");
+            println!("  --backend fake       模拟硬件（不碰真硬件）");
+            Ok(())
+        }
         HardwareCommand::Compare { temp_tolerance, rpm_tolerance, samples } => {
             compare_backends(settings, temp_tolerance, rpm_tolerance, samples.max(1))
         }
@@ -1752,6 +1771,19 @@ fn open_calibration_hardware(
             hardware.open()?;
             Ok((None, Box::new(hardware)))
         }
+        Backend::Auto => match limefan_backend_pawnio::hardware::decide_backend() {
+            decision if decision.choice == limefan_backend_pawnio::hardware::BackendChoice::Pawnio => {
+                eprintln!("（--backend auto：{}）", decision.reason);
+                let mut hardware = limefan_backend_pawnio::PawnioHardware::new();
+                hardware.open()?;
+                Ok((None, Box::new(hardware)))
+            }
+            decision => {
+                eprintln!("（--backend auto：{}）", decision.reason);
+                let session = open_session(settings)?;
+                Ok((session.process, Box::new(session.hardware)))
+            }
+        },
     }
 }
 
@@ -1906,6 +1938,21 @@ fn sim(
     let resolved = resolve(store, source)?;
     eprintln!("# 来源：{}", describe(&resolved));
 
+    // `auto` 先解析成具体后端，并把理由打出来 —— 用户应当知道"为什么它选了 LHM"
+    let backend = match backend {
+        Backend::Auto => match limefan_backend_pawnio::hardware::decide_backend() {
+            decision if decision.choice == limefan_backend_pawnio::hardware::BackendChoice::Pawnio => {
+                eprintln!("（--backend auto：{}）", decision.reason);
+                Backend::Pawnio
+            }
+            decision => {
+                eprintln!("（--backend auto：{}）", decision.reason);
+                Backend::Lhm
+            }
+        },
+        other => other,
+    };
+
     match backend {
         Backend::Fake => {
             let mut hardware = MockHardware::for_config(&resolved.config);
@@ -1919,6 +1966,7 @@ fn sim(
             print_issues(&engine);
             drive(&mut engine, ticks, format, &inputs)
         }
+        Backend::Auto => unreachable!("上面已经解析成具体后端"),
         Backend::Pawnio => {
             if script_path.is_some() {
                 eprintln!("提示：--script 只对 --backend fake 有效，已忽略。");

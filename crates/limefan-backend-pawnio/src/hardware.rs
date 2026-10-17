@@ -27,7 +27,86 @@ use crate::bus::pawnio::PawnIoBus;
 use crate::pawnio::device::PawnIoDevice;
 use crate::pawnio::error::PawnIoError;
 use crate::pawnio::ffi::{LibloadingApi, PawnIoApi};
-use crate::superio::nct67xx::Nct67xx;
+use crate::superio::nct67xx::{Confidence, Nct67xx};
+
+/// `--backend auto` 会选哪一个。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendChoice {
+    /// 纯 Rust 后端。
+    Pawnio,
+    /// LHM sidecar。
+    Lhm,
+}
+
+impl BackendChoice {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pawnio => "PawnIO（纯 Rust）",
+            Self::Lhm => "LHM sidecar",
+        }
+    }
+}
+
+/// `--backend auto` 的决策结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendDecision {
+    pub choice: BackendChoice,
+    /// 认出来的芯片（后端没打开成功时是 `None`）。
+    pub chip: Option<String>,
+    /// 为什么这么选。**会原样进 `status` 的提示**，所以措辞要让用户能据此做决定。
+    pub reason: String,
+}
+
+/// `--backend auto` 的决策。
+///
+/// 判据的顺序：
+///
+/// 1. **能打开纯 Rust 后端吗？** 打不开（没装驱动、没提权）就用 LHM，
+///    并把失败原因原样带出去 —— 用户看到"打不开"和看到"没提权"是两件事。
+/// 2. **这颗芯片的表验证过吗？** 验证过就用它。
+/// 3. **没验证过就先用 LHM**，并说明可以强制。这一条是真机上踩出来的教训：
+///    LHM 0.9.6 对 NCT6701D 用错了寄存器表（五路读出一模一样的 60 °C），
+///    而"表来自上游"并不等于"表对这颗芯片是对的"。宁可先用经过验证的那条路。
+/// 4. **只支持读的芯片**（NCT668x）也用 LHM —— 不能控的后端帮不上忙。
+///
+/// 这个函数会**真的打开一次硬件**（只读探测，不写任何寄存器）。
+#[must_use]
+pub fn decide_backend() -> BackendDecision {
+    let mut hardware = PawnioHardware::new();
+    if let Err(error) = hardware.open() {
+        return BackendDecision {
+            choice: BackendChoice::Lhm,
+            chip: None,
+            reason: format!("纯 Rust 后端打不开（{error}），改用 LHM"),
+        };
+    }
+    let chip = hardware.chip().map(str::to_string);
+    match hardware.confidence() {
+        Some(Confidence::Verified(machine)) => BackendDecision {
+            choice: BackendChoice::Pawnio,
+            chip,
+            reason: format!("纯 Rust 后端可用，而且这颗芯片的寄存器表在 {machine} 上验证过"),
+        },
+        Some(Confidence::Unverified) => BackendDecision {
+            choice: BackendChoice::Lhm,
+            chip,
+            reason: "纯 Rust 后端能认出这颗芯片，但它的寄存器表还没在真机上验证过，\
+                     先用 LHM；想强制用纯 Rust 后端就加 --backend pawnio"
+                .to_string(),
+        },
+        Some(Confidence::ReadOnly(why)) => BackendDecision {
+            choice: BackendChoice::Lhm,
+            chip,
+            reason: format!("纯 Rust 后端对这颗芯片只支持读（{why}），控制交给 LHM"),
+        },
+        None => BackendDecision {
+            choice: BackendChoice::Lhm,
+            chip,
+            reason: "纯 Rust 后端认不出这颗芯片，用 LHM".to_string(),
+        },
+    }
+}
 
 /// 后端名。会出现在 `status` 与日志里。
 pub const BACKEND_NAME: &str = "PawnIO (纯 Rust)";
@@ -112,6 +191,12 @@ impl PawnioHardware {
     #[must_use]
     pub const fn driver(&self) -> Option<&Nct67xx> {
         self.inner.as_ref()
+    }
+
+    /// 这颗芯片的驱动可信度（`--backend auto` 的依据）。
+    #[must_use]
+    pub fn confidence(&self) -> Option<Confidence> {
+        self.inner.as_ref().map(|driver| driver.spec().confidence)
     }
 
     /// 芯片短名（传感器 id 里用的那个，例如 `nct6701d`）。
@@ -204,10 +289,11 @@ impl Hardware for PawnioHardware {
                     Err(library_error) => {
                         // 两条路都不通：把**两个**原因都留下 —— 只说一个会误导
                         // （例如"找不到 DLL"其实是因为没提权打开设备）。
+                        // 两条路都不通：把**两个**原因都留下 —— 只说一个会误导
+                        // （例如"找不到 DLL"其实是因为没提权打开设备）。
+                        // 不再加前缀：`device_error` / `library_error` 自己已经说清了。
                         let text = format!(
-                            "打不开 PawnIO 设备（{}）：{device_error}；\
-                             也加载不了 {}：{library_error}",
-                            crate::pawnio::device_ioctl::DEVICE_PATH,
+                            "{device_error}；另外也加载不了 {}：{library_error}",
                             crate::pawnio::ffi::DEFAULT_LIBRARY
                         );
                         self.failure = Some(text.clone());

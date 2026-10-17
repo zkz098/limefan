@@ -34,6 +34,7 @@ pub mod chip;
 pub mod isa;
 pub mod lpc;
 pub mod nct67xx;
+pub mod tables;
 
 pub use chip::{Chip, ChipFamily, Identified};
 pub use isa::IsaBusLock;

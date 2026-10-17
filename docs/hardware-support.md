@@ -318,7 +318,27 @@ LHM **master** 后来给 NCT6701D 加了专用表，直接读 `0x491/0x490/0x492
 （10 路）。**下标 1..6 两边完全对应**（同一批寄存器、同一套 id），所以
 `hardware compare` 能逐条配对；多出来的那几路 LHM 不暴露。
 
-### 3.4 ISA 总线互斥体
+### 3.4 支持哪些芯片
+
+| 家族 | 芯片 | 访问方式 | 控制点 | 可信度 |
+|---|---|---|---|---|
+| Nuvoton NCT67xx | **NCT6701D** | banked | 7 | ✅ **真机验证过** |
+| Nuvoton NCT67xx | NCT6779D | banked | 6 | 表来自上游，未验证 |
+| Nuvoton NCT67xx | NCT6791D / 6792D / 6792DA / 6793D / 6795D | banked | 6 | 表来自上游，未验证 |
+| Nuvoton NCT67xx | NCT6796D / 6796DR / 6797D / 6798D / 6799D | banked | 7 | 表来自上游，未验证 |
+| Nuvoton NCT67xx | NCT6796DS / NCT5585D | banked | 7 | 表来自上游，未验证 |
+| Nuvoton NCT668x | NCT6683D / 6686D / 6687D / 6687DR | EC 空间 | **只读** | PWM 写入语义未确认 |
+| — | NCT6771F / 6776F / 610XD / IT87xx / Fintek | — | — | **只识别，不支持** |
+
+`limefan hardware backend` 会打印 `--backend auto` 的选择与理由；
+`limefan hardware probe --dump-temps` 用来核对表（这是发现 NCT6701D 表版本差异的工具）。
+
+**为什么 NCT668x 只读**：它的 PWM 写入要走一套"fan configuration phase"握手
+（`FAN_PWM_REQUEST_REG` + 每路的模式位映射），而上游自己都写着
+"Not sure of next 8, MSI won't provide info"。**读错的代价是数值不对，
+写错的代价是转错风扇** —— 两者不对等，所以在真机上确认之前不写。
+
+### 3.5 ISA 总线互斥体
 
 `LpcIO` 的每个 ioctl 文档都写着：调用前应当持有
 `\BaseNamedObjects\Access_ISABUS.HTP.Method`。这是 Super I/O 配置寄存器访问的

@@ -103,6 +103,10 @@ enum Backend {
     Lhm,
     /// 内置模拟硬件（不需要 sidecar，不碰真实硬件）。
     Fake,
+    /// 纯 Rust 后端：自己通过 PawnIO 读 Super I/O（不需要 .NET）。
+    Pawnio,
+    /// 自动选：能打开纯 Rust 后端、而且这颗芯片的表验证过就用它，否则用 LHM。
+    Auto,
 }
 
 fn main() -> ExitCode {
@@ -187,11 +191,34 @@ fn run(cli: Cli) -> AnyResult {
     let config = load_config(&store, cli.profile.as_deref())?;
 
     // ---- 3) 后端 + 引擎 + 监督者 ----
-    let (hardware, supervisor): (Box<dyn Hardware>, Option<Supervisor>) = match cli.backend {
+    // `auto` 先解析成具体后端，并把理由写进日志（用户应当知道"为什么它选了 LHM"）
+    let backend = match cli.backend {
+        Backend::Auto => {
+            let decision = limefan_backend_pawnio::hardware::decide_backend();
+            logger.info(format!("--backend auto：{}（{}）", decision.choice.label(), decision.reason));
+            match decision.choice {
+                limefan_backend_pawnio::hardware::BackendChoice::Pawnio => Backend::Pawnio,
+                limefan_backend_pawnio::hardware::BackendChoice::Lhm => Backend::Lhm,
+            }
+        }
+        other => other,
+    };
+
+    let (hardware, supervisor): (Box<dyn Hardware>, Option<Supervisor>) = match backend {
         Backend::Fake => {
             logger.info("使用模拟硬件（--backend fake）");
             (Box::new(MockHardware::for_config(&config)), None)
         }
+        Backend::Pawnio => {
+            let mut hardware = limefan_backend_pawnio::PawnioHardware::new();
+            hardware.open()?;
+            for warning in hardware.warnings() {
+                logger.warn(format!("纯 Rust 后端：{warning}"));
+            }
+            logger.info(format!("使用纯 Rust 后端：{}", hardware.chip().unwrap_or("（未知芯片）")));
+            (Box::new(hardware), None)
+        }
+        Backend::Auto => unreachable!("上面已经解析成具体后端"),
         Backend::Lhm => {
             let executable = discover_executable().ok_or_else(missing_executable_hint)?;
             let (process, hardware) = if cli.no_spawn_sidecar {

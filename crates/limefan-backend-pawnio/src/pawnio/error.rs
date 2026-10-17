@@ -91,8 +91,11 @@ impl Status {
 /// PawnIO 相关的错误。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PawnIoError {
-    /// 驱动库加载不了（没装、架构不对、PATH 里没有）。
-    #[error("加载 PawnIO 驱动库失败（{path}）：{message}")]
+    /// PawnIO 不可用：可能是驱动库加载不了，也可能是设备打不开。
+    ///
+    /// 文案刻意中性（"PawnIO 不可用"而不是"加载驱动库失败"）：`path` 有时是
+    /// 库文件、有时是设备对象，写死一种说法会在另一种情形下误导人。
+    #[error("PawnIO 不可用（{path}）：{message}")]
     LibraryUnavailable { path: String, message: String },
 
     /// 设备打不开（最常见的原因：没提权）。

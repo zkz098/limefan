@@ -66,6 +66,15 @@ pub const DATA_REGISTER_OFFSET: u16 = 0x06;
 /// bank 选择寄存器的编号。
 pub const BANK_SELECT_REGISTER: u8 = 0x4E;
 
+/// EC 空间的"页/索引/数据"三元组偏移（NCT668x）。
+pub const EC_PAGE_OFFSET: u16 = 0x04;
+pub const EC_INDEX_OFFSET: u16 = 0x05;
+pub const EC_DATA_OFFSET: u16 = 0x06;
+/// 页寄存器读到这个值表示"空闲"。
+pub const EC_PAGE_SELECT: u8 = 0xFF;
+/// 等 EC 空间空闲的最长时间（上游是 500 ms）。
+pub const EC_ACCESS_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// 解锁键序列。
 pub const UNLOCK_KEY: u8 = 0x87;
 /// 退出配置模式的键。
@@ -132,7 +141,12 @@ pub struct Lpc {
     /// 硬件监控逻辑设备的运行时基址。
     base: u16,
     isa: IsaBusLock,
-    warnings: Vec<String>,
+    /// 与驱动**共享**的警告缓冲。
+    ///
+    /// 共享而不是各存一份：`Lpc` 在运行期也会攒警告（EC 空间等不到空闲、
+    /// 强行取用之类），而 `Nct67xx` 是把它复制一份留着的 —— 复制的话
+    /// 那些后加的警告就永远送不到 `Hardware::warnings()` 里。
+    warnings: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// 配置模式还开着吗。
     in_config: bool,
 }
@@ -158,9 +172,9 @@ impl Lpc {
             return Err(LpcError::BadSlot(slot));
         }
         let isa = IsaBusLock::open();
-        let mut warnings = Vec::new();
+        let warnings = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         if let Some(warning) = isa.warning() {
-            warnings.push(warning.to_string());
+            Self::push_warning(&warnings, warning.to_string());
         }
 
         let mut lpc = Self { bus, slot, base: 0, isa, warnings, in_config: false };
@@ -221,7 +235,7 @@ impl Lpc {
             && self.read_byte(reg::DEVICE_ACTIVATE)? == 0
         {
             self.write_byte(reg::DEVICE_ACTIVATE, reg::DEVICE_ACTIVATE_ON)?;
-            self.warnings.push("硬件监控逻辑设备原本是关着的，已打开".into());
+            self.warn("硬件监控逻辑设备原本是关着的，已打开");
         }
 
         // 基址读两次，两次一致才认为稳定。
@@ -241,7 +255,7 @@ impl Lpc {
             let _alternate_verify = self.read_word(reg::ALTERNATE_BASE_ADDRESS)?;
             if !invalid_runtime_base(alternate) {
                 base = alternate;
-                self.warnings.push(format!(
+                self.warn(format!(
                     "运行时基址只从备用地址对 0x64 读到（0x60 = {address:#06X}），已采用 {alternate:#06X}"
                 ));
             }
@@ -270,7 +284,7 @@ impl Lpc {
         let options = self.read_byte(reg::NUVOTON_IO_SPACE_LOCK)?;
         if options & reg::NUVOTON_IO_SPACE_LOCK_BIT > 0 {
             self.write_byte(reg::NUVOTON_IO_SPACE_LOCK, options & !reg::NUVOTON_IO_SPACE_LOCK_BIT)?;
-            self.warnings.push("Nuvoton I/O 空间锁原本是开着的，已关闭（否则写 PWM 不生效）".into());
+            self.warn("Nuvoton I/O 空间锁原本是开着的，已关闭（否则写 PWM 不生效）");
         }
         Ok(())
     }
@@ -318,6 +332,62 @@ impl Lpc {
         Ok(())
     }
 
+    /// EC 空间的读（NCT668x 用）。
+    ///
+    /// 与 [`Self::banked_read`] 完全不同的机制：EC 空间是一个"页/索引/数据"三元组，
+    /// 而且**访问前要先抢到它**——读 `base + 4`，等到读回 `0xFF`（空闲标志）才能用；
+    /// 用完再写 `0xFF` 释放。不等就写，会把另一个使用者（EC 固件自己、或者别的
+    /// 监控软件）正在进行的访问搅乱。
+    ///
+    /// 上游在这里给了 500 ms 的超时，超时之后**强行写**：宁可冒一次冲突，
+    /// 也不要让一次读数把整个控制环卡住。
+    pub fn ec_read(&mut self, address: u16) -> Result<u8, LpcError> {
+        self.ec_acquire()?;
+        let page = (address >> 8) as u8;
+        let index = (address & 0xFF) as u8;
+        self.bus.pio_outb(self.base + EC_PAGE_OFFSET, page)?;
+        self.bus.pio_outb(self.base + EC_INDEX_OFFSET, index)?;
+        let value = self.bus.pio_inb(self.base + EC_DATA_OFFSET)?;
+        self.ec_release()?;
+        Ok(value)
+    }
+
+    /// EC 空间的写（NCT668x 用）。语义与 [`Self::ec_read`] 相同。
+    pub fn ec_write(&mut self, address: u16, value: u8) -> Result<(), LpcError> {
+        self.ec_acquire()?;
+        let page = (address >> 8) as u8;
+        let index = (address & 0xFF) as u8;
+        self.bus.pio_outb(self.base + EC_PAGE_OFFSET, page)?;
+        self.bus.pio_outb(self.base + EC_INDEX_OFFSET, index)?;
+        self.bus.pio_outb(self.base + EC_DATA_OFFSET, value)?;
+        self.ec_release()
+    }
+
+    /// 等到 EC 空间空闲（最多 `EC_ACCESS_TIMEOUT`）。
+    fn ec_acquire(&mut self) -> Result<(), LpcError> {
+        let deadline = std::time::Instant::now() + EC_ACCESS_TIMEOUT;
+        loop {
+            let access = self.bus.pio_inb(self.base + EC_PAGE_OFFSET)?;
+            if access == EC_PAGE_SELECT {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                // 超时：强行取用。上游也是这么做的 —— 让一次读数把控制环卡住更糟。
+                self.warn(format!(
+                    "EC 空间等了 {EC_ACCESS_TIMEOUT:?} 还没空闲，强行取用（可能和 EC 固件或别的监控软件冲突）"
+                ));
+                self.bus.pio_outb(self.base + EC_PAGE_OFFSET, EC_PAGE_SELECT)?;
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// 释放 EC 空间（写回空闲标志）。
+    fn ec_release(&mut self) -> Result<(), LpcError> {
+        Ok(self.bus.pio_outb(self.base + EC_PAGE_OFFSET, EC_PAGE_SELECT)?)
+    }
+
     /// 抢 ISA 总线互斥体。所有寄存器访问都应当在它的保护下进行。
     pub fn acquire_isa(&self, timeout: Duration) -> Result<super::isa::IsaGuard, LpcError> {
         self.isa.acquire_or_report(timeout).map_err(LpcError::Busy)
@@ -334,10 +404,27 @@ impl Lpc {
         self.slot
     }
 
-    /// 初始化过程中攒下的提示。
+    /// 攒下的提示（**共享**缓冲的快照语义：每次调用都锁一下）。
     #[must_use]
-    pub fn warnings(&self) -> &[String] {
-        &self.warnings
+    pub fn warnings(&self) -> Vec<String> {
+        self.warnings.lock().map(|warnings| warnings.clone()).unwrap_or_default()
+    }
+
+    /// 共享的警告缓冲（驱动持有一份，于是运行期新加的警告也能被看到）。
+    #[must_use]
+    pub fn warnings_handle(&self) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        std::sync::Arc::clone(&self.warnings)
+    }
+
+    fn push_warning(warnings: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, text: String) {
+        if let Ok(mut warnings) = warnings.lock() {
+            warnings.push(text);
+        }
+    }
+
+    /// 记一条警告。
+    pub fn warn(&self, text: impl Into<String>) {
+        Self::push_warning(&self.warnings, text.into());
     }
 
     /// 访问底层总线（诊断与测试用）。
