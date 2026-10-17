@@ -303,3 +303,111 @@ fn a_driver_change_is_caught_by_the_replay() {
     let divergence = fixture.first_divergence(bus.seen()).expect("少做了事必须能被发现");
     assert!(divergence.contains("但驱动没有再访问总线"), "{divergence}");
 }
+
+// ------------------------------------------------- 真机 fixture（B1/B2 的回归资产）
+
+/// 真机录制的 fixture 路径。
+fn real_fixture_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nct6701d-real.jsonl")
+}
+
+/// **回放真机录下来的对话，得到与录制时相同的读数。**
+///
+/// 这份 fixture 来自 ASUS ROG STRIX B850-G + NCT6701D（BIOS 1681），覆盖
+/// 探测 → 初始化 → 温度通道发现 → 一次采样。CI 里回放它不需要那块主板，
+/// 也不需要 PawnIO —— 这是"驱动没有被改坏"的最直接证据。
+#[test]
+fn the_real_machine_fixture_replays_into_the_recorded_readings() {
+    let mut hardware = PawnioHardware::from_bus(Box::new(
+        ReplayBus::from_jsonl(real_fixture_path()).expect("读真机 fixture"),
+    ));
+    assert!(hardware.failure().is_none(), "回放失败：{:?}", hardware.failure());
+    assert_eq!(hardware.chip(), Some("Nuvoton NCT6701D"));
+
+    let driver = hardware.driver().expect("有驱动实例");
+    assert_eq!(driver.identified().id, 0xD8, "芯片 ID");
+    assert_eq!(driver.identified().revision, 0x06, "版本");
+    assert_eq!(driver.base(), 0x0290, "运行时基址（来自配置空间 0x60）");
+
+    // 七个风扇通道：真机上有两个没接、一个是水泵。
+    // 这些数字是**那一瞬间**的读数（风扇跟着 BIOS 曲线在动），
+    // 所以断言的是 fixture 里录到的值，而不是"应该"的值。
+    let snapshot = hardware.refresh().expect("采样");
+    let rpm = |index: usize| snapshot.rpms[&format!("/lpc/nct6701d/0/fan/{index}")];
+    assert!((rpm(0).unwrap() - 1005.2).abs() < 0.5, "{:?}", rpm(0));
+    assert!((rpm(1).unwrap() - 602.9).abs() < 0.5, "{:?}", rpm(1));
+    assert!((rpm(2).unwrap() - 600.3).abs() < 0.5, "{:?}", rpm(2));
+    assert!((rpm(3).unwrap() - 780.8).abs() < 0.5, "{:?}", rpm(3));
+    assert_eq!(rpm(4), Some(0.0), "没接的风扇读 0（合法的 0，不是「读不到」）");
+    assert_eq!(rpm(5), Some(0.0));
+    // 水泵：转速高、曲线平，`looks_like_pump` 的典型样本
+    assert!((rpm(6).unwrap() - 2738.3).abs() < 0.5, "{:?}", rpm(6));
+
+    // 温度：真机上"源寄存器"机制真的在重定向（见下面的专门测试）
+    let temp = |index: usize| snapshot.temps.get(&format!("/lpc/nct6701d/0/temperature/{index}")).copied();
+    assert_eq!(temp(1), Some(Some(34.0)), "CPUTIN（CPU 插座）");
+    assert_eq!(temp(2), Some(Some(36.0)), "SYSTIN（主板）");
+    assert_eq!(temp(3), Some(Some(26.0)), "AUXTIN0");
+    assert_eq!(temp(7), Some(Some(36.0)), "AUXTIN4 —— 值来自被重定向的寄存器");
+    assert_eq!(temp(26), Some(Some(44.0)), "没有源的固定通道");
+    // 这两路在真机上是浮空的（读数很低），但仍然存在 —— 用户能看出"接了但没东西"
+    assert_eq!(temp(4), Some(Some(6.0)));
+    assert_eq!(temp(27), Some(Some(12.0)));
+
+    // 占空比：硬件报告的值
+    let duty = |index: usize| snapshot.controls[&format!("/lpc/nct6701d/0/control/{index}")].unwrap();
+    assert!((duty(0) - 29.8).abs() < 0.5, "{:?}", duty(0));
+    assert!((duty(1) - 26.3).abs() < 0.5, "{:?}", duty(1));
+    assert!((duty(6) - 92.5).abs() < 0.5, "水泵那一路 92.5%：{:?}", duty(6));
+}
+
+/// 真机的温度表里"源寄存器"确实会把值重定向到另一个表项上。
+///
+/// 录制时固件说 `0xC2A`（index 11 的源寄存器）里存的是 `AUXTIN4`，
+/// 于是 `0x678` 那个寄存器的值落到了**声明 AUXTIN4 的 index 7** 头上，
+/// 而 index 11 自己反而是空的。这不是 bug —— 真机驱动就是这么做的，
+/// 而这条测试把它固定下来。
+#[test]
+fn the_real_machine_redirects_a_temperature_source() {
+    let mut hardware = PawnioHardware::from_bus(Box::new(
+        ReplayBus::from_jsonl(real_fixture_path()).expect("读真机 fixture"),
+    ));
+    let snapshot = hardware.refresh().unwrap();
+    let keys: Vec<&str> = snapshot.temps.keys().map(String::as_str).collect();
+    assert!(keys.contains(&"/lpc/nct6701d/0/temperature/7"), "{keys:?}");
+    assert!(
+        !keys.contains(&"/lpc/nct6701d/0/temperature/11"),
+        "index 11 声明的是 PCH_CPU_TEMP，但固件把这一路说成了 AUXTIN4：{keys:?}"
+    );
+    // 而 index 0（声明 PECI_0）的源寄存器说它是 PECI_0_CAL → 值落到 index 21
+    assert!(!keys.contains(&"/lpc/nct6701d/0/temperature/0"), "{keys:?}");
+    assert!(keys.contains(&"/lpc/nct6701d/0/temperature/21"), "{keys:?}");
+}
+
+/// fixture 里必须留着那个"顺序"证据：`findBars` 之后重新选了 LDN 0x0B。
+///
+/// 这一条是给未来的自己看的：真机上第一次跑就是因为顺序错了而失败
+/// （基址读到 0xFFFF），而当时 mock 没模拟这个副作用。
+#[test]
+fn the_real_fixture_shows_the_ldn_being_reselected_after_find_bars() {
+    let fixture = Fixture::read_jsonl(real_fixture_path()).unwrap();
+    let find = fixture
+        .ops
+        .iter()
+        .position(|op| matches!(op, limefan_backend_pawnio::BusOp::FindBars))
+        .expect("fixture 里应当有 find_bars");
+    let after: Vec<&limefan_backend_pawnio::BusOp> = fixture.ops[find..].iter().collect();
+    assert!(
+        after
+            .iter()
+            .any(|op| matches!(op, limefan_backend_pawnio::BusOp::SuperioOutb { reg: 0x07, value: 0x0B })),
+        "find_bars 之后必须重新选 LDN 0x0B，否则基址会读到 0xFFFF：{after:?}"
+    );
+    // 而且基址就是在这个顺序下读出来的
+    assert!(
+        after
+            .iter()
+            .any(|op| matches!(op, limefan_backend_pawnio::BusOp::SuperioInw { reg: 0x60, value: 0x0290 })),
+        "{after:?}"
+    );
+}

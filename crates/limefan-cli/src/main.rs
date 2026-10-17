@@ -250,6 +250,21 @@ enum HardwareCommand {
         #[arg(long)]
         include_gpu: bool,
     },
+    /// 把两个后端的读数**逐条对比**（B1 的验收工具）。
+    ///
+    /// 同时打开 LHM sidecar 与纯 Rust 后端，各采一次，按传感器 id 配对比较。
+    /// 两边都是只读的，所以可以同时开着；ISA 总线互斥体保证它们不会互相踩。
+    Compare {
+        /// 允许的最大温度差（°C）。
+        #[arg(long, default_value_t = 1.0)]
+        temp_tolerance: f32,
+        /// 允许的最大转速相对差（百分比）。
+        #[arg(long, default_value_t = 2.0)]
+        rpm_tolerance: f32,
+        /// 采几次（取每路的平均，减少风扇在动带来的抖动）。
+        #[arg(long, default_value_t = 3)]
+        samples: u32,
+    },
     /// 用**纯 Rust 后端**探测芯片并打印读数（不需要 sidecar/.NET）。
     ///
     /// 这是自研后端的验收入口：它把"认出了哪颗芯片、读到了什么"直接打出来，
@@ -752,6 +767,137 @@ fn open_session(settings: &SidecarSettings) -> Result<Session, Box<dyn std::erro
     }
 }
 
+/// 逐条对比两个后端的读数。
+///
+/// 为什么按 **id** 配对：`limefan-backend-pawnio` 刻意沿用了 LHM 的传感器命名
+/// （`/lpc/<芯片>/0/temperature/<下标>`），所以两边的 id 可以直接对上。
+/// 这也正是"换后端时配置不失效"的前提。
+fn compare_backends(
+    settings: &SidecarSettings,
+    temp_tolerance: f32,
+    rpm_tolerance: f32,
+    samples: u32,
+) -> AnyResult {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    // 1) 打开纯 Rust 后端
+    let mut pawnio = limefan_backend_pawnio::PawnioHardware::new();
+    println!("纯 Rust 后端：{}", limefan_backend_pawnio::hardware::BACKEND_NAME);
+    pawnio.open()?;
+    for warning in pawnio.warnings() {
+        println!("  · {warning}");
+    }
+
+    // 2) 打开 LHM 后端
+    println!();
+    let session = open_session(settings)?;
+    let _process_guard = session.process;
+    let mut lhm = session.hardware;
+    println!("LHM 后端：{}", lhm.pipe());
+
+    // 3) 各采几次取平均：风扇在动，单次比对的抖动会掩盖真实差异
+    let mut ours_temps: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut ours_rpms: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut theirs_temps: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut theirs_rpms: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let mut theirs_ids: BTreeSet<String> = BTreeSet::new();
+    for _ in 0..samples {
+        let ours = pawnio.refresh()?;
+        for (id, value) in &ours.temps {
+            if let Some(value) = value {
+                ours_temps.entry(id.clone()).or_default().push(*value);
+            }
+        }
+        for (id, value) in &ours.rpms {
+            if let Some(value) = value {
+                ours_rpms.entry(id.clone()).or_default().push(*value);
+            }
+        }
+        let theirs = lhm.refresh()?;
+        for (id, value) in &theirs.temps {
+            theirs_ids.insert(id.clone());
+            if let Some(value) = value {
+                theirs_temps.entry(id.clone()).or_default().push(*value);
+            }
+        }
+        for (id, value) in &theirs.rpms {
+            theirs_ids.insert(id.clone());
+            if let Some(value) = value {
+                theirs_rpms.entry(id.clone()).or_default().push(*value);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    let average = |values: &Vec<f32>| values.iter().sum::<f32>() / values.len() as f32;
+    let mut failures: Vec<String> = Vec::new();
+
+    println!();
+    println!("温度（{samples} 次平均）：");
+    println!("  {:<38} {:>10} {:>10} {:>8}", "id", "纯 Rust", "LHM", "差");
+    for (id, values) in &ours_temps {
+        let ours = average(values);
+        match theirs_temps.get(id) {
+            Some(theirs) => {
+                let theirs = average(theirs);
+                let delta = (ours - theirs).abs();
+                let mark = if delta <= temp_tolerance { "✓" } else { "✗" };
+                println!("  {id:<38} {ours:>9.1}° {theirs:>9.1}° {delta:>7.1} {mark}");
+                if delta > temp_tolerance {
+                    failures.push(format!("温度 {id} 差 {delta:.1} °C（上限 {temp_tolerance}）"));
+                }
+            }
+            None => println!("  {id:<38} {ours:>9.1}° {:>10}   LHM 没有这一路", "（无）"),
+        }
+    }
+
+    println!();
+    println!("转速（{samples} 次平均）：");
+    println!("  {:<38} {:>10} {:>10} {:>8}", "id", "纯 Rust", "LHM", "相对差");
+    for (id, values) in &ours_rpms {
+        let ours = average(values);
+        match theirs_rpms.get(id) {
+            Some(theirs) => {
+                let theirs = average(theirs);
+                // 两边都读不到（或都是 0）时不算差异
+                let relative =
+                    if theirs.abs() < 1.0 { 0.0 } else { (ours - theirs).abs() / theirs.abs() * 100.0 };
+                let mark = if relative <= rpm_tolerance { "✓" } else { "✗" };
+                println!("  {id:<38} {ours:>9.0}  {theirs:>9.0}  {relative:>6.1}% {mark}");
+                if relative > rpm_tolerance {
+                    failures.push(format!("转速 {id} 差 {relative:.1}%（上限 {rpm_tolerance}%）"));
+                }
+            }
+            None => println!("  {id:<38} {ours:>9.0}  {:>10}   LHM 没有这一路", "（无）"),
+        }
+    }
+
+    // LHM 有、我们没有的：说明我们的表漏了东西
+    let missing: Vec<&String> = theirs_ids
+        .iter()
+        .filter(|id| !ours_temps.contains_key(*id) && !ours_rpms.contains_key(*id))
+        .collect();
+    if !missing.is_empty() {
+        println!();
+        println!("LHM 有、纯 Rust 后端没有的（{} 路）：", missing.len());
+        for id in missing.iter().take(20) {
+            println!("  {id}");
+        }
+    }
+
+    println!();
+    if failures.is_empty() {
+        println!("结论：通过 —— 所有配得上的读数都在容差内。");
+        Ok(())
+    } else {
+        println!("结论：{} 条超出容差：", failures.len());
+        for failure in &failures {
+            println!("  ✗ {failure}");
+        }
+        Err("两个后端的读数不一致".into())
+    }
+}
+
 fn hardware(
     settings: &SidecarSettings,
     engine: Option<&mut CtlClient>,
@@ -862,6 +1008,9 @@ fn hardware(
             println!("已交还固件：{id}");
             Ok(())
         }
+        HardwareCommand::Compare { temp_tolerance, rpm_tolerance, samples } => {
+            compare_backends(settings, temp_tolerance, rpm_tolerance, samples.max(1))
+        }
         HardwareCommand::Probe { record, slot, trace } => {
             let mut hardware = limefan_backend_pawnio::PawnioHardware::new();
             println!("后端：{}", limefan_backend_pawnio::hardware::BACKEND_NAME);
@@ -909,16 +1058,25 @@ fn hardware(
             // 读一次快照
             println!("一次采样：");
             let snapshot = hardware.refresh()?;
+            // 按 id **末尾的下标**排序：直接排字符串会得到 /1, /2, /21, /26, /3…
+            // 按 id 末尾的下标排序：直接排字符串会得到 /1, /2, /21, /26, /3…
+            fn sorted(map: &std::collections::BTreeMap<String, Option<f32>>) -> Vec<(&String, &Option<f32>)> {
+                let mut items: Vec<(&String, &Option<f32>)> = map.iter().collect();
+                items.sort_by_key(|(id, _)| {
+                    id.rsplit('/').next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(u32::MAX)
+                });
+                items
+            }
             println!("  温度：");
-            for (id, value) in &snapshot.temps {
+            for (id, value) in sorted(&snapshot.temps) {
                 println!("    {:<40} {}", id, format_reading(*value, "%.1 °C"));
             }
             println!("  转速：");
-            for (id, value) in &snapshot.rpms {
+            for (id, value) in sorted(&snapshot.rpms) {
                 println!("    {:<40} {}", id, format_reading(*value, "%.0 rpm"));
             }
             println!("  占空比（硬件报告）：");
-            for (id, value) in &snapshot.controls {
+            for (id, value) in sorted(&snapshot.controls) {
                 println!("    {:<40} {}", id, format_reading(*value, "%.1 %"));
             }
 

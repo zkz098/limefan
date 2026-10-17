@@ -265,7 +265,37 @@ inw(0x23)              厂商标识（Fintek 是 0x1934）
 `PawnIOLib.dll` 仍然作为后备（搜索顺序：环境变量 → 程序同目录 →
 `%ProgramFiles%\PawnIO\` → 按名字走 PATH），出错时会把**试过的每个位置**列出来。
 
-### 3.3 ISA 总线互斥体
+### 3.3 真机 fixture
+
+`crates/limefan-backend-pawnio/tests/fixtures/nct6701d-real.jsonl` 是**真机录制**
+（ASUS ROG STRIX B850-G + NCT6701D，BIOS 1681）：241 条寄存器访问，覆盖
+探测 → 初始化 → 温度通道发现 → 一次采样。CI 里回放它不需要那块主板、
+也不需要 PawnIO。
+
+录制方式：
+
+```powershell
+.\limefan.exe hardware probe --record nct6701d-real.jsonl
+```
+
+回放断言在 `tests/fixture_replay.rs`，包含真机上的这些行为：
+
+| 现象 | 说明 |
+|---|---|
+| 运行时基址 `0x0290` | 来自配置空间 `0x60`（不是 `0x64` 备用对） |
+| `fan/4`、`fan/5` 读 0 | 没接风扇 —— 0 是**合法读数**，不是"读不到" |
+| `fan/6` = 2738 rpm | 水泵（转速高、曲线平，`looks_like_pump` 的样本） |
+| `#7` 读 `0x678` | 固件把这一路说成 AUXTIN4，值就落到声明 AUXTIN4 的表项上 |
+| `#21` 读 `0x073` | 同上：固件说 `0x073` 是 PECI_0_CAL |
+| `#26`/`#27` 有值 | 没有"源寄存器"的固定通道（44 °C / 12 °C，后者是浮空输入） |
+| `findBars` 之后重新选 LDN | fixture 里能看到 `superioOutb(0x07, 0x0B)` 排在 `findBars` 之后 |
+
+**与 LHM 的传感器集合不同**：LHM 的传感器清单来自 `SuperIOHardware` 里按芯片写的
+静态表（NCT6701D 只列 6 路，就是下标 1..6），而我们是按固件实际报告的有效通道来列
+（10 路）。**下标 1..6 两边完全对应**（同一批寄存器、同一套 id），所以
+`hardware compare` 能逐条配对；多出来的那几路 LHM 不暴露。
+
+### 3.4 ISA 总线互斥体
 
 `LpcIO` 的每个 ioctl 文档都写着：调用前应当持有
 `\BaseNamedObjects\Access_ISABUS.HTP.Method`。这是 Super I/O 配置寄存器访问的
