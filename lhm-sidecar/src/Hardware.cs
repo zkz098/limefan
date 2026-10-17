@@ -98,6 +98,14 @@ internal sealed class HardwareState : IDisposable
         _computer.Open();
         lock (_gate)
         {
+            // **先更新一次再建索引**，这一步不能省。
+            //
+            // LHM 的 `IHardware.Sensors` 只返回**已激活**的传感器，而
+            // `SuperIOHardware` 的温度/风扇传感器是在 `Update()` 里才
+            // `ActivateSensor` 的（构造函数里只激活 Control）。所以在任何
+            // Update 之前枚举，第一次 list 会漏掉**全部主板温度和转速** ——
+            // 真机上第一次跑就是这个症状：主板只有控制点、配对转速全空。
+            RefreshSensors();
             RebuildIndex();
         }
 
@@ -267,6 +275,30 @@ internal sealed class HardwareState : IDisposable
         return text.ToString();
     }
 
+    /// <summary>刷新全部硬件，把读失败记成警告而不是让整次快照失败。</summary>
+    private void RefreshSensors(List<string>? warnings = null)
+    {
+        try
+        {
+            _visitor.VisitComputer(_computer);
+        }
+        catch (Exception error)
+        {
+            warnings?.Add($"刷新传感器时出错：{error.Message}");
+        }
+    }
+
+    /// <summary>递归数整个硬件树里我们关心的传感器（用来判断索引是否过期）。</summary>
+    private static int CountInterestingIn(IEnumerable<IHardware> hardware)
+    {
+        int count = 0;
+        foreach (IHardware item in hardware)
+        {
+            count += CountInteresting(item);
+        }
+        return count;
+    }
+
     private void OnHardwareChanged(IHardware hardware)
     {
         lock (_gate)
@@ -311,6 +343,9 @@ internal sealed class HardwareState : IDisposable
     {
         lock (_gate)
         {
+            // 上一次 Snapshot 之后可能又有传感器被激活（风扇转起来了、
+            // 温度传感器第一次读到值……），所以枚举前重建一次。
+            RebuildIndex();
             return _sensors.Values
                 .Select(sensor => new SensorDto
                 {
@@ -331,20 +366,13 @@ internal sealed class HardwareState : IDisposable
         List<string> warnings = new();
         lock (_gate)
         {
-            if (_generation > 0)
+            RefreshSensors(warnings);
+            // 这次更新可能又激活了一些传感器（`Sensors` 只包含已激活的），
+            // 索引过期就重建 —— 否则它们永远读不到值。
+            if (_generation > 0 || CountInterestingIn(_computer.Hardware) != _sensors.Count)
             {
-                // 清单变了：重新索引一次，否则新硬件上的传感器读不到。
                 _generation = 0;
                 RebuildIndex();
-            }
-            try
-            {
-                _visitor.VisitComputer(_computer);
-            }
-            catch (Exception error)
-            {
-                // 单个硬件读失败不该让整次快照失败：把它记成警告，其余照常返回。
-                warnings.Add($"刷新传感器时出错：{error.Message}");
             }
 
             Dictionary<string, float?> temps = new(StringComparer.Ordinal);
