@@ -13,14 +13,20 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
-pub mod config;
+pub mod composite;
 pub mod engine;
 pub mod hardware;
 pub mod mock;
 
-pub use config::{ConfigError, CurveEntry, CustomSensorEntry, LimefanConfig, SensorOverride};
+pub use composite::CompositeHardware;
 pub use engine::{ControlSnapshot, Engine, EngineError, MAX_REFRESH_FAILURES, Snapshot, TICK};
+
+// 配置模型住在 `limefan-config`；这里 re-export 是为了让调用方只需要依赖一个 crate。
 pub use hardware::{ControlInfo, Hardware, HwError, HwSnapshot, SensorInfo};
+pub use limefan_config::{
+    ConfigError, CurveEntry, CustomSensorEntry, HardwareInventory, LimefanConfig, ProfileStore,
+    SensorOverride,
+};
 pub use mock::{MockAction, MockHardware};
 
 use limefan_core::{
@@ -107,26 +113,23 @@ pub fn demo_config() -> LimefanConfig {
 mod tests {
     use super::*;
 
+    /// 示例配置必须能通过校验，而且必须能被 `MockHardware::for_config` 复现出来。
     #[test]
-    fn demo_config_validates_clean_against_typical_mock() {
-        let hw = MockHardware::typical();
-        let mut inventory = crate::config::HardwareInventory::default();
-        for sensor in hw.sensors() {
-            match sensor.kind {
-                limefan_core::SensorKind::Temperature => {
-                    inventory.temps.insert(sensor.id.clone());
-                }
-                limefan_core::SensorKind::Rpm => {
-                    inventory.rpms.insert(sensor.id.clone());
-                }
-                _ => {}
-            }
-        }
-        for control in hw.controls() {
-            inventory.add_control(&control.id, control.paired_rpm.as_deref());
-        }
+    fn demo_config_is_self_consistent() {
+        let inventory = crate::hardware::inventory_of(&MockHardware::typical());
         let issues = demo_config().validate(&inventory);
         let errors: Vec<_> = issues.iter().filter(|i| i.severity == limefan_core::Severity::Error).collect();
         assert!(errors.is_empty(), "demo 配置不应有错误：{errors:?}");
+
+        // for_config 生成的模拟硬件必须包含 demo 配置引用到的全部 id，
+        // 否则 `limefan sim` 会一路报"传感器不存在"。
+        let derived = MockHardware::for_config(&demo_config());
+        let derived_inventory = crate::hardware::inventory_of(&derived);
+        for id in &inventory.temps {
+            assert!(derived_inventory.temps.contains(id), "缺少温度源 {id}");
+        }
+        for id in &inventory.controls {
+            assert!(derived_inventory.controls.contains(id), "缺少控制点 {id}");
+        }
     }
 }

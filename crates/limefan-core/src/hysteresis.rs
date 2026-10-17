@@ -16,7 +16,7 @@ use crate::tick::Ticker;
 
 /// 迟滞配置。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "snake_case")]
 pub struct HysteresisConfig {
     /// 上升方向需要的温差（°C）。
     pub up_c: f32,

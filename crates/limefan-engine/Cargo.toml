@@ -10,6 +10,6 @@ repository.workspace = true
 
 [dependencies]
 limefan-core = { workspace = true }
+limefan-config = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = { workspace = true }

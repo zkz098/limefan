@@ -61,7 +61,7 @@ use serde::{Deserialize, Serialize};
 
 /// 传感器种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub enum SensorKind {
     /// 温度（摄氏度）
     Temperature,
@@ -84,7 +84,7 @@ pub struct ConfigIssue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub enum Severity {
     Warning,
     Error,

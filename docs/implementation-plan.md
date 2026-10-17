@@ -148,7 +148,8 @@ limefan/
 ├─ .github/workflows/ci.yml
 ├─ crates/
 │  ├─ limefan-core/              # 领域层：曲线、控制输出级、迟滞、校准（无平台依赖）
-│  ├─ limefan-engine/            # Hardware trait + 配置模型 + 1 Hz 控制环 + MockHardware
+│  ├─ limefan-config/            # TOML 配置：模型 / 校验 / 迁移 / 多配置档
+│  ├─ limefan-engine/            # Hardware trait + 1 Hz 控制环 + MockHardware + 后端合并
 │  ├─ limefan-backend-lhm/       # M1：LHM sidecar 客户端（命名管道）
 │  ├─ limefan-backend-pawnio/    # M2：PawnIO FFI + LpcIO/EC + 芯片驱动
 │  ├─ limefan-backend-nvapi/     # M3：NVIDIA 温度（+后期风扇）
@@ -461,15 +462,32 @@ if up || down { prev = t; true } else { false }
 * [x] `limefan-cli`：`list-sensors` / `sample` / `set-duty` / `sim`
 * **验收**：`cargo test` 全绿（§8.1 金标准用例全过）；`cargo check --target x86_64-pc-windows-gnu` 通过
 
-### M1 — 可用的控制（3 周）`m1-usable`
-* `limefan-config`：原生 JSON + 校验 + 迁移框架
-* **FanControl `userConfig.json` 导入器** + `insta` 快照测试（用真实用户配置样本）
-* `lhm-sidecar/`：.NET AOT 小 exe（`LibreHardwareMonitorLib`），导出 `list` / `snapshot` / `set` / `restore`
-* `limefan-backend-lhm`：命名管道客户端 + `CompositeHardware`
-* `limefan-sensors`：硬盘温度（Storage API）
-* `limefan-engine`：1 Hz 时钟、仓库、拓扑排序（Mix↔Mix、Sync↔Control 的依赖）
-* 引导式初始设置（CLI 版）：自动配对 + 自动校准
-* **验收**：一台真实机器上，CLI 可用 Graph 曲线的配置把 4 个风扇控住；配置可从 FanControl 导入
+### M1 — 自有 TOML 配置（2 周）`m1-config` —— **已完成**
+
+* [x] `limefan-config`：配置模型（**同时就是 TOML 文件结构**，刻意不做 DTO 层）
+* [x] TOML 读写：原子替换、带说明头、未知字段容忍、可选字段省略、
+      小嵌套表折叠成内联表（一条 4 点曲线占 3 行而不是 13 行）
+* [x] 校验：曲线形状 / 引用完整性 / 环检测 / 传感器存在性 / 控制点合理性，分 error 与 warning
+* [x] 版本迁移框架（迁移作用在原始 TOML 表上）+ 迁移链本身有测试
+* [x] 多配置档：`profiles/*.toml` + `state.toml`，profile 名严格校验（防目录穿越）
+* [x] `limefan-engine`：后端合并（`CompositeHardware`）、`MockHardware::for_config`
+      （按配置推导模拟硬件，风扇响应直接取自校准表）
+* [x] CLI 改版：`profile init|list|use|rename|delete|path`、`validate`、`show`、`sim`、`list-sensors`
+* **验收**：`profile init → validate → sim --script` 全流程无警告；
+  配置 Round-trip 无损；`.gitignore` 不再有 JSON
+
+**有意推迟**：FanControl `userConfig.json` 导入器。
+它属于"迁就别人的格式"，而我们自己的格式还没有稳定到值得为迁移写快照测试。
+导入器会在 M1.6 单独做，那时只需一个 `import::fancontrol` 模块把 camelCase/PascalCase 的
+JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`OneWayHysteresis`、GPU 标识归一化）。
+
+### M1.5 — 真实硬件（3 周）`m1.5-hardware`
+* [ ] `lhm-sidecar/`：.NET AOT 小 exe（`LibreHardwareMonitorLib`），导出 `list` / `snapshot` / `set` / `restore`
+* [ ] `limefan-backend-lhm`：命名管道客户端（协议 + 编码 + 一个能在 Linux 上跑的管道 mock）
+* [ ] `limefan-sensors`：硬盘温度（Storage API）
+* [ ] CLI：`sample` / `set-duty` / `watch`，以及首次运行的硬件引导（从真实硬件生成配置模板）
+* [ ] `CalibrationScanner`：自动校准状态机（纯状态机，无硬件可单测）+ HIL 录制/回放夹具
+* **验收**：一台真实机器上，CLI 用导入的配置把 4 个风扇控住
 
 ### M2 — 自研硬件层（5 周）`m2-pawnio`
 * `limefan-backend-pawnio`：`libloading` FFI + `LpcIO` / `LpcACPIEC` + ISA 总线互斥 + 芯片探测
@@ -664,11 +682,43 @@ cargo check --workspace --target x86_64-pc-windows-gnu → 通过
 limefan sim --ticks 20                          → 曲线/步进/启停按规格收敛
 ```
 
-### M1 —— 下一步
+### M1 —— 已完成
 
-1. `limefan-config`：原生 JSON 读写 + `formatVersion` 迁移链 + FanControl `userConfig.json` 导入器
-   （解析 `"20,0"` 形式的点、内联曲线、`OneWayHysteresis` 迁移、GPU 标识归一化），用 `insta` 快照测试；
-2. `lhm-sidecar/`：.NET AOT 小 exe，导出 `list` / `snapshot` / `set` / `restore`，命名管道 + postcard；
-3. `limefan-backend-lhm`：客户端 + `CompositeHardware`；
-4. `limefan-cli` 补 `sample` / `set-duty` / `watch`，在真机上验证「导入配置 → 控住 4 把风扇」；
-5. 自动校准状态机 `CalibrationScanner`（§6.7 的纯状态机，可无硬件单测）与 HIL 录制/回放夹具。
+```
+crates/limefan-config/             新增
+  model.rs       配置模型 + 校验 + 环检测 + 拓扑排序 + 硬件清单
+  toml_format.rs TOML 读写（原子替换、说明头、内联表折叠）
+  migrate.rs      版本迁移链（作用在原始 TOML 表上）
+  profiles.rs     多配置档 + state.toml + profile 名校验
+
+crates/limefan-engine/             重构
+  hardware.rs    新增 inventory_of()（校验与运行时看到同一份硬件清单）
+  composite.rs   新增：多后端合并、按 id 路由写入、冲突与失败上报
+  mock.rs        新增：for_config() 按配置推导硬件；风扇响应改为分段线性（可直接取校准表）
+  config.rs      删除（模型搬到 limefan-config）
+
+crates/limefan-cli/                重写
+  profile init|list|use|rename|delete|path / validate / show / sim / list-sensors
+
+crates/limefan-core/               微调
+  serde 风格改为 snake_case；可选字段加 skip_serializing_if
+
+docs/configuration.md              新增：配置格式、字段速查、迁移、多配置档
+```
+
+**验收结果**
+
+```
+cargo test --workspace                                174 个测试全绿
+cargo clippy --workspace --all-targets -D warnings    0 告警
+cargo check --workspace --target x86_64-pc-windows-gnu 通过
+profile init → validate → sim --script                全流程无警告
+```
+
+### M1.5 —— 下一步
+
+1. `lhm-sidecar/` + `limefan-backend-lhm`（.NET AOT + 命名管道 + postcard），
+   协议里带一个可在 Linux 上跑的管道 mock，保证协议本身有测试；
+2. 从真实硬件生成配置模板（取代现在的"示例硬件"模板），`profile init` 一步到位；
+3. `CalibrationScanner` 自动校准状态机 + HIL 录制/回放；
+4. CLI 补 `sample` / `set-duty` / `watch`。

@@ -28,7 +28,7 @@ pub const MAX_RPM: f32 = 10_000.0;
 
 /// 一个校准点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub struct CalibrationPoint {
     /// 占空比（0..=100）。
     pub percent: u8,

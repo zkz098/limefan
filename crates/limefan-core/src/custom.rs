@@ -18,7 +18,7 @@ use crate::{SensorId, is_valid_reading};
 
 /// 自定义传感器的配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CustomSensorConfig {
     Mix {
         function: MixFunction,

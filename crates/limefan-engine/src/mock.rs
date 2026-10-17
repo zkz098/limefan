@@ -27,8 +27,12 @@ pub struct MockHardware {
     controls: BTreeMap<SensorId, Option<f32>>,
     paired: BTreeMap<SensorId, SensorId>,
     names: BTreeMap<SensorId, String>,
-    /// 每个控制点的风扇响应：`(0% 时的转速, 100% 时的转速)`。
-    fan_response: BTreeMap<SensorId, (f32, f32)>,
+    /// 每个控制点的风扇响应曲线：按占空比升序的 `(percent, rpm)` 点，分段线性。
+    ///
+    /// 用分段线性而不是"两点直线"是有必要的：真实风扇的 %↔RPM 关系明显非线性，
+    /// 而校准校验（`CalibrationCheck`）正是拿"实测 RPM"和"校准表反推 RPM"比较，
+    /// 所以模拟器的响应必须能贴合校准表，否则会凭空报出"被外部覆盖"。
+    fan_map: BTreeMap<SensorId, Vec<(f32, f32)>>,
     /// 脚本化的温度变化，每 tick 消费一帧（可循环）。
     script: Vec<BTreeMap<SensorId, Option<f32>>>,
     script_cursor: usize,
@@ -55,7 +59,7 @@ impl MockHardware {
             controls: BTreeMap::new(),
             paired: BTreeMap::new(),
             names: BTreeMap::new(),
-            fan_response: BTreeMap::new(),
+            fan_map: BTreeMap::new(),
             script: Vec::new(),
             script_cursor: 0,
             script_loops: false,
@@ -97,11 +101,76 @@ impl MockHardware {
     ) {
         self.controls.insert(id.into(), Some(0.0));
         self.names.insert(id.into(), name.into());
-        self.fan_response.insert(id.into(), (rpm_at_zero, rpm_at_full));
+        self.fan_map.insert(id.into(), vec![(0.0, rpm_at_zero), (100.0, rpm_at_full)]);
         if let Some(rpm_id) = paired_rpm {
             self.paired.insert(id.into(), rpm_id.into());
             self.names.insert(rpm_id.into(), format!("{name} RPM"));
             self.rpms.insert(rpm_id.into(), Some(rpm_at_zero));
+        }
+    }
+
+    /// 直接指定某个控制点的风扇响应曲线。
+    pub fn set_fan_map(&mut self, id: &str, mut points: Vec<(f32, f32)>) {
+        points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        self.fan_map.insert(id.into(), points);
+    }
+
+    /// 按一份配置构造模拟硬件：配置引用了什么，模拟器就提供什么。
+    ///
+    /// 这让 `limefan sim` 变成"配置回归工具"——不需要真机就能验证一份配置是否
+    /// 能正常收敛、有没有写错的传感器名。风扇响应直接采用配置里的校准表，
+    /// 所以 RPM 模式与校准校验都会像在真机上一样工作。
+    #[must_use]
+    pub fn for_config(config: &crate::LimefanConfig) -> Self {
+        let mut hw = Self::new("mock");
+        // 温度源：曲线与自定义传感器引用到的 id，以及自定义传感器的名字本身。
+        for curve in &config.curves {
+            if let Some(source) = curve.config.temperature_source() {
+                hw.ensure_temperature(source, 45.0);
+            }
+        }
+        for sensor in &config.custom_sensors {
+            for source in sensor.config.sources() {
+                hw.ensure_temperature(source, 45.0);
+            }
+            hw.ensure_temperature(&sensor.name, 45.0);
+        }
+        // 控制点
+        for control in &config.controls {
+            hw.ensure_control(&control.id, control.paired_rpm.as_deref());
+            if control.calibration.len() >= 2 {
+                hw.set_fan_map(
+                    &control.id,
+                    control
+                        .calibration
+                        .iter()
+                        .map(|point| (f32::from(point.percent), f32::from(point.rpm)))
+                        .collect(),
+                );
+            }
+        }
+        // sync 曲线引用的控制点可能没有单独的配置条目
+        for curve in &config.curves {
+            if let limefan_core::CurveConfig::Sync(sync) = &curve.config
+                && !sync.control.is_empty()
+            {
+                hw.ensure_control(&sync.control, None);
+            }
+        }
+        hw
+    }
+
+    /// 没有该温度源时补一个（已有则保留原值）。
+    pub fn ensure_temperature(&mut self, id: &str, value: f32) {
+        if !self.temps.contains_key(id) {
+            self.add_temperature(id, id, value);
+        }
+    }
+
+    /// 没有该控制点时补一个（已有则保留）。
+    pub fn ensure_control(&mut self, id: &str, paired_rpm: Option<&str>) {
+        if !self.controls.contains_key(id) {
+            self.add_control(id, id, paired_rpm, 600.0, 1800.0);
         }
     }
 
@@ -158,15 +227,18 @@ impl MockHardware {
     }
 
     fn update_rpm_from_duty(&mut self, id: &str) {
-        let Some((low, high)) = self.fan_response.get(id).copied() else {
+        let Some(map) = self.fan_map.get(id) else {
             return;
         };
         let Some(percent) = self.controls.get(id).copied().flatten() else {
+            // 控制权已交还固件：固件曲线我们不知道，保守地报告"读不到"。
+            if let Some(rpm_id) = self.paired.get(id).cloned() {
+                self.rpms.insert(rpm_id, None);
+            }
             return;
         };
-        let rpm = low + (high - low) * (percent / 100.0);
-        let rpm_id = self.paired.get(id).cloned();
-        if let Some(rpm_id) = rpm_id {
+        let rpm = interpolate_rpm(map, percent);
+        if let Some(rpm_id) = self.paired.get(id).cloned() {
             self.rpms.insert(rpm_id, Some(rpm.round()));
         }
     }
@@ -263,6 +335,27 @@ impl Hardware for MockHardware {
             self.controls.len()
         )
     }
+}
+
+/// 在 `(percent, rpm)` 点集上做分段线性插值。
+fn interpolate_rpm(map: &[(f32, f32)], percent: f32) -> f32 {
+    let Some(first) = map.first() else {
+        return 0.0;
+    };
+    if percent <= first.0 {
+        return first.1;
+    }
+    for window in map.windows(2) {
+        let (a, b) = (window[0], window[1]);
+        if percent <= b.0 {
+            let span = b.0 - a.0;
+            if span.abs() < f32::EPSILON {
+                return b.1;
+            }
+            return a.1 + (b.1 - a.1) * (percent - a.0) / span;
+        }
+    }
+    map.last().map_or(0.0, |point| point.1)
 }
 
 #[cfg(test)]

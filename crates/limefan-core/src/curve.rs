@@ -22,7 +22,7 @@ use crate::{INVALID_TEMP, SensorId, is_valid_reading};
 
 /// 曲线输出的单位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub enum CommandMode {
     /// 0..=100 的占空比。
     #[default]
@@ -44,7 +44,7 @@ impl CommandMode {
 
 /// 混合函数（曲线之间、传感器之间共用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub enum MixFunction {
     /// 取最大值——"跟着最热的部件走"，最常用的安全选择。
     #[default]
@@ -71,7 +71,7 @@ impl MixFunction {
 
 /// 曲线上的一个控制点。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "snake_case")]
 pub struct CurvePoint {
     /// 温度（°C）。
     pub temp: f32,
@@ -112,7 +112,7 @@ impl FromStr for CurvePoint {
 pub struct CurvePointParseError;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "snake_case")]
 pub struct LinearConfig {
     pub min_temp: f32,
     pub max_temp: f32,
@@ -137,7 +137,7 @@ impl Default for LinearConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "snake_case")]
 pub struct GraphConfig {
     pub points: Vec<CurvePoint>,
     pub temperature_source: SensorId,
@@ -155,7 +155,7 @@ impl Default for GraphConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "snake_case")]
 pub struct TriggerConfig {
     pub idle_temp: f32,
     pub load_temp: f32,
@@ -181,7 +181,7 @@ impl Default for TriggerConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "snake_case")]
 pub struct MixConfig {
     pub function: MixFunction,
     /// 被混合的曲线名。
@@ -195,7 +195,7 @@ impl Default for MixConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "snake_case")]
 pub struct AutoConfig {
     pub idle_temp: f32,
     pub load_temp: f32,
@@ -226,7 +226,7 @@ impl Default for AutoConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "snake_case")]
 pub struct FlatConfig {
     pub percent: f32,
 }
@@ -238,7 +238,7 @@ impl Default for FlatConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "snake_case")]
 pub struct SyncConfig {
     /// 被跟随的控制点 id。
     pub control: SensorId,
@@ -255,7 +255,7 @@ impl Default for SyncConfig {
 
 /// 曲线的类型与参数。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum CurveConfig {
     Linear(LinearConfig),
     Graph(GraphConfig),

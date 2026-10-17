@@ -31,7 +31,8 @@ limefan 是一个 Windows 风扇控制软件：读温度、按曲线算占空比
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
 | **M0 地基** | 领域层（曲线/控制/校准）、引擎骨架、模拟后端、CLI 调试台、CI | ✅ 完成 |
-| M1 可用 | 配置文件 + 导入器、LibreHardwareMonitor sidecar、真实硬件读写 | 🚧 进行中 |
+| **M1 可用** | TOML 配置（读写/校验/迁移/多配置档）、配置驱动的模拟回归 | ✅ 完成 |
+| M1.5 真实硬件 | LibreHardwareMonitor sidecar、真实读写、CLI `set-duty` | 🚧 进行中 |
 | M2 纯 Rust | PawnIO 后端（Nuvoton / ITE / MSR） | ⬜ |
 | M3 GPU | NVIDIA / AMD 温度（风扇控制标实验性） | ⬜ |
 | M4 服务与 UI | Windows 服务、Slint UI、托盘、自动校准向导 | ⬜ |
@@ -39,50 +40,82 @@ limefan 是一个 Windows 风扇控制软件：读温度、按曲线算占空比
 
 详见 [`docs/implementation-plan.md`](docs/implementation-plan.md)。
 
-## 试一试（M0）
+## 试一试
 
-现在只有模拟后端，但控制逻辑是真的——可以完整跑一遍闭环：
+现在还没有真实硬件后端，但**配置、校验、控制逻辑都是真的**——可以完整跑一遍闭环，
+而且配置文件的解析/校验完全不需要硬件：
 
 ```bash
 git clone https://github.com/limefan/limefan && cd limefan
 
-# 看看后端提供了什么
-cargo run -p limefan-cli -- list-sensors
+# 1) 生成一份示例配置档（TOML），并设为当前
+cargo run -p limefan-cli -- profile init
 
-# 生成一份示例配置（和模拟硬件匹配）
-cargo run -p limefan-cli -- demo --out limefan.json
+# 2) 看看它长什么样，以及有哪些配置档
+cargo run -p limefan-cli -- profile list
+cargo run -p limefan-cli -- profile show
 
-# 校验配置
-cargo run -p limefan-cli -- validate limefan.json
+# 3) 校验（会告诉你哪个温度源在当前硬件上不存在、哪条曲线参数矛盾……）
+cargo run -p limefan-cli -- validate
 
-# 用模拟硬件跑 20 个 tick，逐 tick 看曲线、指令、实际转速
-cargo run -p limefan-cli -- sim --ticks 20
+# 4) 用模拟硬件跑 15 个 tick，逐 tick 看曲线、指令、实际转速
+cargo run -p limefan-cli -- sim --ticks 15
 ```
 
-`sim` 的输出长这样（`指令%→实际% / RPM`，`!` 表示检测到外部程序在抢写）：
+`sim` 的输出（`指令%→实际% / RPM`；`!` = 检测到外部程序在抢写，`~` = 输出被校准避让区修正）：
 
 ```
-tick  CPU°C      曲线           控制点 → 指令%（实际% / RPM）
-   1  45.0       26/30/30     CPU Fan 30%→0% /900   System Fan #1 25%→0% /600
-   2  45.0       26/30/30     CPU Fan 26%→30% /1290 System Fan #1 30%→25% /825
-   3  45.0       26/30/30     CPU Fan 26%→26% /1241 System Fan #1 30%→30% /870
+tick  最高温度     曲线（名字=输出）                  ctl0   ctl1
+   1  45.0     CPU=20 Case=50 System=50   0%→0% /600   25%→0% /600
+   2  45.0     CPU=20 Case=50 System=50   0%→0% /600   33%→25% /900
+   3  55.0     CPU=39 Case=50 System=50   30%→0% /600   41%→33% /996
+   4  70.0     CPU=70 Case=70 System=50   38%→30% /960   49%→41% /1092
 ```
 
-还可以喂一段温度脚本，观察风扇怎么跟随：
+喂一段温度脚本，观察风扇怎么跟随（每行一个 tick，只写数字就作用于配置里的第一个温度源）：
 
 ```bash
-cat > temps.txt <<'EOF'
-40
-40
-55
-70
-85
-85
-60
-45
-EOF
+printf '40\n40\n55\n70\n85\n85\n60\n45\n' > temps.txt
 cargo run -p limefan-cli -- sim --ticks 8 --script temps.txt
+
+# 也可以按 id 指定多个传感器，`-` 表示"读不到"
+printf '/amdcpu/0/temperature/0=80; /lpc/nct6687d/temperature/0=-\n' > temps.txt
+cargo run -p limefan-cli -- sim --ticks 3 --script temps.txt --format csv
 ```
+
+## 配置文件
+
+配置是 TOML，放在平台约定的目录里（`limefan profile path` 会告诉你具体位置）。
+它**就是给人改的**，所以每个可选项都会写出来、每条曲线是一段独立的块：
+
+```toml
+format_version = 1
+
+[[curves]]
+name = "CPU"
+mode = "percent"
+type = "graph"
+temperature_source = "/amdcpu/0/temperature/0"
+points = [{ temp = 40.0, speed = 20.0 }, { temp = 60.0, speed = 45.0 }, { temp = 85.0, speed = 100.0 }]
+hysteresis = { up_c = 2.0, down_c = 2.0, response_up_ticks = 1, response_down_ticks = 1, ignore_at_limits = true }
+
+[[controls]]
+id = "/lpc/nct6687d/control/0"
+name = "CPU Fan"
+enabled = true
+curve = "CPU"
+paired_rpm = "/lpc/nct6687d/fan/0"
+start_percent = 30.0     # 起动脉冲：前 5 个 tick 输出 30%
+stop_percent = 20.0      # 目标低于 20% 时直接写 0
+step_up = 8.0            # 每 tick 最多涨 8%
+step_down = 8.0
+```
+
+* `[[curves]]` / `[[controls]]` / `[[custom_sensors]]` 是各自的数组表，顺序即 UI 里的顺序；
+* 每个字段的含义见 [`docs/control-semantics.md`](docs/control-semantics.md)；
+* 写坏的配置不会让程序罢工：解析失败会告诉你哪一行，校验问题会逐条列出，
+  且只影响出问题的那一条；
+* 文件带 `format_version`，旧版本配置会走迁移链自动升级。
 
 ## 文档
 
@@ -99,8 +132,9 @@ cargo run -p limefan-cli -- sim --ticks 8 --script temps.txt
 ```
 crates/
   limefan-core/      领域层：曲线 / 控制输出级 / 迟滞 / 校准（无平台依赖，100+ 单元测试）
-  limefan-engine/    硬件 trait / 配置模型 / 1 Hz 控制环 / 模拟后端
-  limefan-cli/       调试 CLI：list-sensors / demo / validate / sim
+  limefan-config/    TOML 配置：模型 / 校验 / 版本迁移 / 多配置档
+  limefan-engine/    硬件 trait / 1 Hz 控制环 / 模拟后端 / 后端合并
+  limefan-cli/       调试 CLI：profile / validate / sim / list-sensors / show
 docs/                规格与设计文档
 tools/               辅助脚本（反编译分析、HIL 夹具）
 ```

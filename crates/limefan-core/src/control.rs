@@ -41,7 +41,7 @@ pub const DEFAULT_STEP: f32 = 8.0;
 
 /// 控制点的配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "snake_case")]
 pub struct ControlConfig {
     /// 硬件标识，例如 `/lpc/nct6687d/control/0`。
     pub id: SensorId,
@@ -50,6 +50,7 @@ pub struct ControlConfig {
     /// 是否启用控制。关闭时立即交还固件。
     pub enabled: bool,
     /// 绑定的曲线名。`None` 表示未绑定（此时控制不激活，除非开手动）。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub curve: Option<String>,
     /// 手动模式：忽略曲线，直接输出 `manual_percent`。
     pub manual: bool,
@@ -67,11 +68,14 @@ pub struct ControlConfig {
     /// 检测到外部篡改时主动抢回控制权。
     pub force_apply: bool,
     /// 配对的转速传感器（用于起动脉冲判断与校准校验）。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub paired_rpm: Option<SensorId>,
     /// 校准表。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub calibration: Vec<CalibrationPoint>,
     /// 可选兜底：曲线输入不可用时，输出这个百分比而不是交还固件。
     /// 默认 `None`——交还固件是更安全的选择。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub failsafe_percent: Option<f32>,
     /// 兜底生效前需要连续丢失输入的 tick 数。
     pub failsafe_after_ticks: u32,

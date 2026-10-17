@@ -19,7 +19,8 @@ use limefan_core::{
     FanCurve, SensorId, Step, is_valid_reading,
 };
 
-use crate::config::{HardwareInventory, LimefanConfig, topological_order};
+use limefan_config::{HardwareInventory, LimefanConfig, index_by_name, topological_order};
+
 use crate::hardware::{ControlInfo, Hardware, HwError, SensorInfo};
 
 /// 后端连续失败多少次就放弃它（并把控制权交还固件）。
@@ -33,7 +34,7 @@ pub enum EngineError {
     #[error("hardware error: {0}")]
     Hardware(#[from] HwError),
     #[error("config error: {0}")]
-    Config(#[from] crate::config::ConfigError),
+    Config(#[from] limefan_config::ConfigError),
 }
 
 /// 一个控制点在某一 tick 的状态。
@@ -108,22 +109,10 @@ impl Engine {
     pub fn new(mut hardware: Box<dyn Hardware>, config: LimefanConfig) -> Result<Self, EngineError> {
         hardware.open()?;
 
-        let mut inventory = HardwareInventory::default();
-        for sensor in hardware.sensors() {
-            match sensor.kind {
-                limefan_core::SensorKind::Temperature => {
-                    inventory.temps.insert(sensor.id.clone());
-                }
-                limefan_core::SensorKind::Rpm => {
-                    inventory.rpms.insert(sensor.id.clone());
-                }
-                _ => {}
-            }
-        }
+        let inventory = crate::hardware::inventory_of(hardware.as_ref());
         let control_info = hardware.controls();
         let mut control_paired_rpm = BTreeMap::new();
         for control in &control_info {
-            inventory.add_control(&control.id, control.paired_rpm.as_deref());
             if let Some(rpm) = &control.paired_rpm {
                 control_paired_rpm.insert(control.id.clone(), rpm.clone());
             }
@@ -142,7 +131,7 @@ impl Engine {
             curves.push(FanCurve::new(entry.name.clone(), entry.mode, entry.config.clone()));
         }
         let curve_names: Vec<String> = curves.iter().map(|c| c.name().to_string()).collect();
-        let curve_index = crate::config::index_by_name(&curve_names);
+        let curve_index = index_by_name(&curve_names);
         let curve_deps: Vec<Vec<usize>> = curves
             .iter()
             .map(|curve| {
@@ -162,7 +151,7 @@ impl Engine {
             custom_sensors.push(CustomSensor::new(entry.name.clone(), entry.config.clone()));
         }
         let custom_names: Vec<String> = custom_sensors.iter().map(|s| s.name().to_string()).collect();
-        let custom_index = crate::config::index_by_name(&custom_names);
+        let custom_index = index_by_name(&custom_names);
         let custom_deps: Vec<Vec<usize>> = custom_sensors
             .iter()
             .map(|sensor| {
@@ -414,7 +403,7 @@ impl Engine {
             self.curves.push(FanCurve::new(entry.name.clone(), entry.mode, entry.config.clone()));
         }
         let names: Vec<String> = self.curves.iter().map(|c| c.name().to_string()).collect();
-        let index = crate::config::index_by_name(&names);
+        let index = index_by_name(&names);
         let deps: Vec<Vec<usize>> = self
             .curves
             .iter()
@@ -429,7 +418,7 @@ impl Engine {
             self.custom_sensors.push(CustomSensor::new(entry.name.clone(), entry.config.clone()));
         }
         let names: Vec<String> = self.custom_sensors.iter().map(|s| s.name().to_string()).collect();
-        let index = crate::config::index_by_name(&names);
+        let index = index_by_name(&names);
         let deps: Vec<Vec<usize>> = self
             .custom_sensors
             .iter()

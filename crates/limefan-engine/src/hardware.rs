@@ -71,8 +71,28 @@ pub struct ControlInfo {
     pub supports_restore: bool,
 }
 
+/// 从后端的清单构造 [`limefan_config::HardwareInventory`]。
+///
+/// 引擎构造与配置校验都用它，避免"校验时看到的硬件"和"运行时看到的硬件"不一致。
+/// 取的是 `open` 之前的静态清单，因此可以在打开硬件之前先校验配置。
+#[must_use]
+pub fn inventory_of(hardware: &dyn Hardware) -> limefan_config::HardwareInventory {
+    let mut inventory = limefan_config::HardwareInventory::default();
+    for sensor in hardware.sensors() {
+        match sensor.kind {
+            SensorKind::Temperature => inventory.add_temperature(&sensor.id),
+            SensorKind::Rpm => inventory.add_rpm(&sensor.id),
+            _ => {}
+        }
+    }
+    for control in hardware.controls() {
+        inventory.add_control(&control.id, control.paired_rpm.as_deref());
+    }
+    inventory
+}
+
 /// 硬件后端。
-pub trait Hardware: Send {
+pub trait Hardware: Send + std::fmt::Debug {
     /// 后端名，用于日志与 UI 分组。
     fn name(&self) -> &str;
 
