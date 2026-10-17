@@ -617,6 +617,39 @@ impl Nct67xx {
         Ok(())
     }
 
+    /// 温度通道的"读数寄存器"：(表项下标, 寄存器地址)。
+    ///
+    /// 对比两个后端时用它解释差异 —— 如果两边读的根本不是同一个寄存器，
+    /// 那"值不一样"就不是 bug，而是**寄存器表不同**。
+    #[must_use]
+    pub fn temperature_registers(&self) -> Vec<(usize, u16)> {
+        match &self.active_temperatures {
+            Some(active) => active
+                .iter()
+                .enumerate()
+                .filter_map(|(index, register)| register.map(|register| (index, register)))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// 直接读一批"带 bank 的"寄存器（诊断用）。
+    ///
+    /// 存在的理由：不同版本的 LHM 对同一颗芯片用**不同的寄存器表**
+    /// （0.9.6 把 NCT6701D 归到 6793/6795 那一支，master 有专用表），
+    /// 于是"哪个寄存器才是这块板子的真实温度"必须靠实测来定。
+    /// 这个接口让我们把两套候选寄存器都读出来看。
+    pub fn dump_registers(&mut self, addresses: &[u16]) -> Result<Vec<(u16, u8)>, HwError> {
+        let guard = self.lpc.acquire_isa(DEFAULT_TIMEOUT).map_err(|error| self.map(error))?;
+        let mut out = Vec::with_capacity(addresses.len());
+        for address in addresses {
+            let value = self.lpc.banked_read(*address).map_err(|error| self.map(error))?;
+            out.push((*address, value));
+        }
+        drop(guard);
+        Ok(out)
+    }
+
     /// 一次完整的采样。
     pub fn refresh_raw(&mut self) -> Result<HwSnapshot, HwError> {
         let guard = self.lpc.acquire_isa(DEFAULT_TIMEOUT).map_err(|error| self.map(error))?;

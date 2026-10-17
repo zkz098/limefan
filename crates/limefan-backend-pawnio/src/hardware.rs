@@ -114,6 +114,23 @@ impl PawnioHardware {
         self.inner.as_ref()
     }
 
+    /// 芯片短名（传感器 id 里用的那个，例如 `nct6701d`）。
+    #[must_use]
+    pub fn chip_id_name(&self) -> Option<&str> {
+        self.inner.as_ref().map(|driver| driver.identified().chip.name())
+    }
+
+    /// 温度通道的读数寄存器（诊断用，见 [`Nct67xx::temperature_registers`]）。
+    #[must_use]
+    pub fn temperature_registers(&self) -> Vec<(usize, u16)> {
+        self.inner.as_ref().map(Nct67xx::temperature_registers).unwrap_or_default()
+    }
+
+    /// 底层驱动（需要读寄存器等可变操作时用）。
+    pub fn driver_mut(&mut self) -> Option<&mut Nct67xx> {
+        self.inner.as_mut()
+    }
+
     /// 打开，并把**探测过程的寄存器对话**录下来。
     ///
     /// 这是 HIL（硬件在环）录制的入口：真机上录一份 fixture，之后 CI 里回放它，

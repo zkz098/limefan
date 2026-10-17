@@ -290,7 +290,30 @@ inw(0x23)              厂商标识（Fintek 是 0x1934）
 | `#26`/`#27` 有值 | 没有"源寄存器"的固定通道（44 °C / 12 °C，后者是浮空输入） |
 | `findBars` 之后重新选 LDN | fixture 里能看到 `superioOutb(0x07, 0x0B)` 排在 `findBars` 之后 |
 
-**与 LHM 的传感器集合不同**：LHM 的传感器清单来自 `SuperIOHardware` 里按芯片写的
+**与 LHM 0.9.6 的寄存器表不同**（真机实测确认）：LHM **0.9.6** 把 NCT6701D 归到
+6793D/6795D 那一支（GROUP A），温度主寄存器是 `0x075/0x077/0x079/0x07B/0x07D/0x4A0`
+（半度位在 `0x076/0x078/0x07A/...`），`0x491/0x490/0x492/...` 只是**第二遍的备用寄存器**；
+LHM **master** 后来给 NCT6701D 加了专用表，直接读 `0x491/0x490/0x492/0x493/0x494/0x495`。
+**我们用的是 master 的表**，理由是实测数据：
+
+```
+0x075 CPUTIN 主  = 60      0x491 CPUTIN   = 36
+0x077 SYSTIN 主  = 60      0x490 SYSTIN   = 34
+0x079 AUXTIN0 主 = 60      0x492 AUXTIN0  = 26
+0x4A0 AUXTIN3 主 = 60      0x495 AUXTIN3  = 26
+0x073 PECI_0     = 60      0x493 AUXTIN1  =  6
+                           0x494 AUXTIN2  = 18
+```
+
+五个独立传感器读出**一模一样**的 60.0 °C 不是真实主板的行为；而 master 那组是六个
+互不相同、且合理的值（`0x409` 还会随 CPU 负载从 44 跳到 72）。
+另外 0.9.6 那支的注释自己写着 *Defaulting to this group if map is less feature-rich* ——
+它从没为这颗芯片验证过。
+
+复现方式：`limefan hardware probe --dump-temps`（把两套候选寄存器都读出来）。
+`limefan hardware compare` 会把这几路标成「LHM 版本差异」，**不计入容差**。
+
+**与 LHM 的传感器集合也不同**：LHM 的传感器清单来自 `SuperIOHardware` 里按芯片写的
 静态表（NCT6701D 只列 6 路，就是下标 1..6），而我们是按固件实际报告的有效通道来列
 （10 路）。**下标 1..6 两边完全对应**（同一批寄存器、同一套 id），所以
 `hardware compare` 能逐条配对；多出来的那几路 LHM 不暴露。

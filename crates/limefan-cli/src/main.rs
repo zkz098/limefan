@@ -279,6 +279,11 @@ enum HardwareCommand {
         /// 打印原始寄存器访问（排查"读到的值不对"时用）。
         #[arg(long)]
         trace: bool,
+        /// 把两套候选温度寄存器都读出来（定"哪个寄存器才是这块板子的温度"）。
+        ///
+        /// 不同版本的 LHM 对同一颗芯片用不同的寄存器表，所以这个诊断很有用。
+        #[arg(long)]
+        dump_temps: bool,
     },
     /// 诊断：连得上吗？我的配置在这台机器上能用吗？
     Doctor {
@@ -767,6 +772,29 @@ fn open_session(settings: &SidecarSettings) -> Result<Session, Box<dyn std::erro
     }
 }
 
+/// 已知的「LHM 版本差异」：这些 id 上两个后端读的是**不同的寄存器**，
+/// 所以值不一样是预期的，不该判成失败。
+///
+/// 只列已经用 `hardware probe --dump-temps` 实测确认过的。宁可少列（多报几条失败）
+/// 也不要错列（把真的读错当成"版本差异"糊过去）。
+fn known_lhm_divergence(id: &str, register: &str) -> Option<String> {
+    const NCT6701D_TEMPERATURES: [(&str, &str); 6] = [
+        ("/lpc/nct6701d/0/temperature/1", "0x491"),
+        ("/lpc/nct6701d/0/temperature/2", "0x490"),
+        ("/lpc/nct6701d/0/temperature/3", "0x492"),
+        ("/lpc/nct6701d/0/temperature/4", "0x493"),
+        ("/lpc/nct6701d/0/temperature/5", "0x494"),
+        ("/lpc/nct6701d/0/temperature/6", "0x495"),
+    ];
+    NCT6701D_TEMPERATURES
+        .iter()
+        .find(|(known_id, known_register)| *known_id == id && *known_register == register)?;
+    Some(format!(
+        "{id}：我们读 {register}（LHM master 的 NCT6701D 专用表），\
+         LHM 0.9.6 读 0x075 那一组（6793/6795 的旧表）"
+    ))
+}
+
 /// 逐条对比两个后端的读数。
 ///
 /// 为什么按 **id** 配对：`limefan-backend-pawnio` 刻意沿用了 LHM 的传感器命名
@@ -829,25 +857,42 @@ fn compare_backends(
         std::thread::sleep(Duration::from_millis(200));
     }
 
+    // 我们每一路读的是哪个寄存器 —— 差异要能解释，不能只说"值不一样"
+    let chip_name = pawnio.chip_id_name().unwrap_or("unknown").to_string();
+    let registers: std::collections::BTreeMap<String, u16> = pawnio
+        .temperature_registers()
+        .into_iter()
+        .map(|(index, register)| (format!("/lpc/{chip_name}/0/temperature/{index}"), register))
+        .collect();
+
     let average = |values: &Vec<f32>| values.iter().sum::<f32>() / values.len() as f32;
     let mut failures: Vec<String> = Vec::new();
+    let mut known: Vec<String> = Vec::new();
 
     println!();
     println!("温度（{samples} 次平均）：");
-    println!("  {:<38} {:>10} {:>10} {:>8}", "id", "纯 Rust", "LHM", "差");
+    println!("  {:<38} {:>8} {:>10} {:>10} {:>7}", "id", "寄存器", "纯 Rust", "LHM", "差");
     for (id, values) in &ours_temps {
         let ours = average(values);
+        let register = registers.get(id).map_or_else(|| "—".to_string(), |r| format!("{r:#05X}"));
         match theirs_temps.get(id) {
             Some(theirs) => {
                 let theirs = average(theirs);
                 let delta = (ours - theirs).abs();
-                let mark = if delta <= temp_tolerance { "✓" } else { "✗" };
-                println!("  {id:<38} {ours:>9.1}° {theirs:>9.1}° {delta:>7.1} {mark}");
-                if delta > temp_tolerance {
+                if delta <= temp_tolerance {
+                    println!("  {id:<38} {register:>8} {ours:>9.1}° {theirs:>9.1}° {delta:>6.1} ✓");
+                    continue;
+                }
+                // 值不一样时，先问一个更重要的问题：**两边读的是同一个寄存器吗？**
+                if let Some(reason) = known_lhm_divergence(id, register.as_str()) {
+                    println!("  {id:<38} {register:>8} {ours:>9.1}° {theirs:>9.1}° {delta:>6.1} ⚠");
+                    known.push(format!("{id}：{reason}"));
+                } else {
+                    println!("  {id:<38} {register:>8} {ours:>9.1}° {theirs:>9.1}° {delta:>6.1} ✗");
                     failures.push(format!("温度 {id} 差 {delta:.1} °C（上限 {temp_tolerance}）"));
                 }
             }
-            None => println!("  {id:<38} {ours:>9.1}° {:>10}   LHM 没有这一路", "（无）"),
+            None => println!("  {id:<38} {register:>8} {ours:>9.1}° {:>10}   LHM 没有这一路", "（无）"),
         }
     }
 
@@ -885,9 +930,28 @@ fn compare_backends(
         }
     }
 
+    if !known.is_empty() {
+        println!();
+        println!("以下 {} 路**不计入容差**，因为两个后端读的不是同一个寄存器：", known.len());
+        for reason in &known {
+            println!("  ⚠ {reason}");
+        }
+        println!();
+        println!("这不是「谁错了」的问题：LHM **0.9.6** 把 NCT6701D 归到 6793/6795 的寄存器表上");
+        println!("（它自己的注释写着 Defaulting to this group if map is less feature-rich），");
+        println!("而 LHM master 有 NCT6701D 的专用表 —— 我们用的是后者。");
+        println!(
+            "判据在 `hardware probe --dump-temps`：0.9.6 的主寄存器在本机上有 5 路读出一模一样的 60 °C。"
+        );
+    }
+
     println!();
     if failures.is_empty() {
-        println!("结论：通过 —— 所有配得上的读数都在容差内。");
+        if known.is_empty() {
+            println!("结论：通过 —— 所有配得上的读数都在容差内。");
+        } else {
+            println!("结论：通过 —— 配得上的读数都在容差内；另有 {} 路是 LHM 版本差异。", known.len());
+        }
         Ok(())
     } else {
         println!("结论：{} 条超出容差：", failures.len());
@@ -1011,7 +1075,7 @@ fn hardware(
         HardwareCommand::Compare { temp_tolerance, rpm_tolerance, samples } => {
             compare_backends(settings, temp_tolerance, rpm_tolerance, samples.max(1))
         }
-        HardwareCommand::Probe { record, slot, trace } => {
+        HardwareCommand::Probe { record, slot, trace, dump_temps } => {
             let mut hardware = limefan_backend_pawnio::PawnioHardware::new();
             println!("后端：{}", limefan_backend_pawnio::hardware::BACKEND_NAME);
             let opened = match &record {
@@ -1091,6 +1155,49 @@ fn hardware(
             if trace {
                 println!();
                 println!("（--trace：本次没有单独记录端口访问；fixture 里是完整的对话）");
+            }
+            if dump_temps {
+                // 两套候选寄存器：
+                //   A = LHM **0.9.6** 给 NCT6701D 用的（它把 NCT6701D 归到 6793/6795 那一支）
+                //   B = LHM **master** 的 NCT6701D 专用表
+                // 0.9.6 里 A 是主寄存器、B 是备用寄存器；master 里直接读 B。
+                let layout_a = [
+                    (0x075u16, "CPUTIN 主"),
+                    (0x077, "SYSTIN 主"),
+                    (0x079, "AUXTIN0 主"),
+                    (0x07B, "AUXTIN1 主"),
+                    (0x07D, "AUXTIN2 主"),
+                    (0x4A0, "AUXTIN3 主"),
+                    (0x073, "PECI_0"),
+                    (0x027, "AUXTIN4"),
+                ];
+                let layout_b = [
+                    (0x491u16, "CPUTIN"),
+                    (0x490, "SYSTIN"),
+                    (0x492, "AUXTIN0"),
+                    (0x493, "AUXTIN1"),
+                    (0x494, "AUXTIN2"),
+                    (0x495, "AUXTIN3"),
+                    (0x409, "CPU Package?"),
+                    (0x4A2, "TEMP14?"),
+                ];
+                println!();
+                println!("候选温度寄存器（原始值 → 两种解码）：");
+                println!("  {:<26} {:>6} {:>8} {:>10}", "寄存器", "原始", "有符号", "半度位/2");
+                let mut all: Vec<u16> =
+                    layout_a.iter().map(|(a, _)| *a).chain(layout_b.iter().map(|(a, _)| *a)).collect();
+                all.sort_unstable();
+                all.dedup();
+                let values = hardware.driver_mut().ok_or("没有驱动实例")?.dump_registers(&all)?;
+                let raw_of = |address: u16| values.iter().find(|(a, _)| *a == address).map(|(_, v)| *v);
+                for (address, label) in layout_a.iter().chain(layout_b.iter()) {
+                    let Some(raw) = raw_of(*address) else { continue };
+                    let signed = raw as i8;
+                    let half = (i16::from(signed) * 2) as f32 / 2.0;
+                    println!("  {address:#05X} {label:<16} {raw:>6} {signed:>8} {half:>10.1}");
+                }
+                println!();
+                println!("（0x00 / 0xA0 / 0x7E..0x80 是无效值；浮空输入会给出很小的数）");
             }
             Ok(())
         }
