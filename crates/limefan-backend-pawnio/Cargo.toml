@@ -1,0 +1,22 @@
+[package]
+name = "limefan-backend-pawnio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "limefan 的纯 Rust 硬件后端：通过 PawnIO 直接访问 Super I/O"
+categories.workspace = true
+keywords.workspace = true
+
+[dependencies]
+limefan-core = { workspace = true }
+limefan-engine = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+libloading = "0.8"
+
+[dev-dependencies]
+tempfile = { workspace = true }

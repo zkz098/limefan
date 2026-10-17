@@ -651,6 +651,7 @@ JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`O
 | 16 | 引擎的 `degraded` 只置位、从不清除 | sidecar 被重启、后端重新可用之后，引擎**永久**停在"已交还固件"状态：表现为"风扇再也不受控了，重启服务才好" | `the_supervisor_state_is_visible_in_status_warnings`（恢复后提示消失）+ `Engine::clear_degraded` |
 | 17 | release profile 用 `panic = "abort"` | `catch_unwind` 失效（"panic 后交还控制权再继续跑"变成不可能），而且 `Drop` 不运行 —— `Engine::drop` 是"交还固件"的最后一道保险，风扇会锁在我们最后写入的转速上 | 工作区 `Cargo.toml` 里的注释 + `a_panic_does_not_take_the_control_loop_with_it` |
 | 18 | 守护进程先起 sidecar 并连上（引擎构造需要清单），再把子进程交给监督者 | 监督者以为"还没有子进程"而再起一个：两个 sidecar 抢同一个管道名，其中一个必然失败 | `Supervisor::with_initial_child` |
+| 19 | mock 总线把 `superio_inw` 实现成两次 `superio_inb`，于是**把内部实现也记进了访问日志** | mock 录出来的 fixture 与真机录出来的对不上（真机是一次 ioctl），fixture 之间没法互相替换 —— 而"用 mock 生成的 fixture 校验真机格式"正是这套机制的意义 | `recording_the_modeled_machine_reproduces_the_checked_in_fixture`（golden 文件测试） |
 
 ## 10. 风险登记册
 

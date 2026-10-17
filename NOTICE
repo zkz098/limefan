@@ -35,8 +35,32 @@ installer after asking for explicit consent.
   — MPL-2.0.  Used as a separate process (the `lhm-sidecar`) over a named
   pipe, never linked into limefan.  MPL-2.0 is compatible with the GPLv3.
 
-* PawnIO modules (LpcIO, LpcACPIEC, IntelMSR, RyzenSMU, Smbus*, ...) from
-  https://github.com/namazso/PawnIO.Modules — GPL-2.0-or-later.
+* PawnIO modules from https://github.com/namazso/PawnIO.Modules —
+  **LGPL-2.1** (the release archive ships LGPL-2.1 as COPYING; PawnIO's own
+  exception additionally permits combining the driver with LGPL-licensed
+  free software through the IOCTL interface).
+
+  limefan **does** redistribute one of these modules as compiled bytecode:
+  `crates/limefan-backend-pawnio/modules/LpcIO.bin`, taken verbatim from
+  upstream release **0.2.11** (unmodified; sha256
+  b3896a1cab0d808fca31fe2ebcae045d59dac690da87b17c858bb8da357eb45e).
+  It is loaded at runtime by the installed PawnIO driver; we never link it
+  into our code, and the blob contains no code of ours.
+
+  LGPL-2.1 compliance: the full license text ships alongside the blob
+  (`modules/COPYING.LGPL-2.1`), the file is byte-for-byte upstream, and a
+  user who wants a modified version can replace that one file and rebuild —
+  see `crates/limefan-backend-pawnio/modules/README.md` for the exact
+  provenance and the update procedure.  A module that cannot be replaced
+  that way would have to be loaded from disk instead of embedded.
+
+* The Super-I/O register layouts implemented in
+  `crates/limefan-backend-pawnio/src/superio/` were written from public
+  datasheets, the PawnIO module sources (as a specification of the port I/O
+  primitives), and LibreHardwareMonitor's open source chip-detection tables
+  read as a specification reference only.  No code was copied from
+  LibreHardwareMonitor; where a hardware fact came from it, the source is
+  named in a comment.
 
 * NVIDIA NVAPI and AMD ADLX are proprietary vendor SDKs.  limefan loads the
   vendor-supplied runtime DLLs (nvapi64.dll, ADLX) from the installed GPU

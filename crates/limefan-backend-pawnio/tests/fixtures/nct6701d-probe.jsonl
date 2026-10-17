@@ -1,0 +1,12 @@
+{"name":"nct6701d-probe","backend":"modeled","driver":"PawnIO 2.2.0（模拟，非真机录制）","chip":"NCT6701D","machine":"ASUS ROG STRIX B850-G GAMING WIFI S","notes":"这份 fixture 由 tests/fixture_replay.rs 里『建模成 NCT6701D 的 MockBus』录出，用来锁住 fixture 格式与探测顺序。顺序照抄真机探测流程：select_slot → 0x20/0x21 认芯片 → find_bars → 选 LDN 0x0B → 0x30 激活检查 → 0x60 读两次（无效基址）→ 0x64 备用地址对 → 0x23 厂商标识。**寄存器值不是真机读到的**：b4 上真机后必须用 Recorder 录一份真机版本替换它。"}
+{"op":"selectSlot","slot":0}
+{"op":"superioInb","reg":32,"value":216}
+{"op":"superioInb","reg":33,"value":6}
+{"op":"findBars"}
+{"op":"superioOutb","reg":7,"value":11}
+{"op":"superioInb","reg":48,"value":1}
+{"op":"superioInw","reg":96,"value":0}
+{"op":"superioInw","reg":96,"value":0}
+{"op":"superioInw","reg":100,"value":2560}
+{"op":"superioInw","reg":100,"value":2560}
+{"op":"superioInw","reg":35,"value":65535}

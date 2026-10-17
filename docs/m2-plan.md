@@ -348,14 +348,34 @@ pub enum BackendChoice { Auto, Lhm, Pawnio }
 
 | # | 任务 | 人日 |
 |---|---|---|
-| b1 | `pawnio` FFI + device + 模块内嵌 + 错误翻译（可先在 Linux 上把接口与 mock 写完） | 2 |
-| b2 | `RegisterBus` + `MockBus` + fixture 录制/回放框架 | 2 |
+| b1 | `pawnio` FFI + device + 模块内嵌 + 错误翻译（可先在 Linux 上把接口与 mock 写完） | 2 | ✅ 完成 |
+| b2 | `RegisterBus` + `MockBus` + fixture 录制/回放框架 | 2 | ✅ 完成 |
 | b3 | `superio::lpc`（端口、键序列、BAR、ISA 互斥体）+ 探测 | 2 |
 | b4 | `nct67xx` 芯片驱动（NCT6701D 优先）+ 真机对比 | 4 |
 | b5 | 扩展到 679x / 668x 家族 + fixture | 3 |
 | b6 | `--backend auto` + 设置 + `status` 显示 | 1 |
 | b7 | IT87xx（可选，视用户需求） | 3 |
 | | **合计（不含 b7）** | **14 人日** |
+
+> **b1/b2 落地时的三处修正**
+>
+> 1. **模块字节的来源是 PawnIO.Modules 的发布包，不是 LHM 的 DLL 资源。**
+>    LHM 把同样的 blob 嵌在自己的 DLL 里，但那是别人的分发渠道；我们直接取上游
+>    release（0.2.11），记下 sha256，并把 LGPL-2.1 全文随附（`modules/README.md`
+>    写了更新步骤）。**许可事实也要更正**：PawnIO 驱动本体是 GPL-2.0-or-later +
+>    IOCTL 例外，而 PawnIO.Modules 的发布包随附的是 **LGPL-2.1**（NOTICE 已改）。
+> 2. **`libloading` 而不是链接期导入。** "没装 PawnIO"必须是能优雅降级的错误
+>    （退回 LHM 后端），而不是启动时崩溃。
+> 3. **mock 的日志必须记"trait 调用"，不能记内部实现。** 第一版里 `superio_inw`
+>    被 mock 实现成两次 `inb`，于是把两次 `inb` 也记进了日志 —— 那样 mock 录出来的
+>    fixture 与真机录出来的对不上，fixture 之间就没法互相替换了。测试抓到之后
+>    改成"公开方法各记一条"。
+>
+> 另外把真机探测顺序与 NCT6701D 的硬件事实固定了下来（见
+> [`hardware-support.md`](hardware-support.md) §3）：芯片 ID `0xD8` / 版本 `0x06`、
+> 硬件监控 LDN `0x0B`、**运行时基址可能只从备用地址对 `0x64/0x65` 暴露**（D8 家族，
+> 也就是本机）。最后这一条是 b4 最容易踩的坑 —— 只读 `0x60` 会得到一个"无效基址"
+> 然后放弃。
 
 ### 2.8 验收清单
 
@@ -407,7 +427,7 @@ M2b PawnIO 后端 ────────┘
 | 里程碑 | 内容 | 估算 | 验收 |
 |---|---|---|---|
 | **M2.0** | a1 + a2：`limefan-ctl` 协议、`Engine` 校准任务 | 3.5 人日 | 协议测试全绿；校准能从引擎跑 |
-| **M2.1** | b1 + b2：PawnIO FFI、`RegisterBus`、fixture 框架 | 4 人日 | Linux 上 mock 驱动全绿 |
+| **M2.1** | b1 + b2：PawnIO FFI、`RegisterBus`、fixture 框架 | 4 人日 | ✅ Linux 上 mock/fixture 全绿（49 个测试） |
 | **M2.2** | a3 + a4：守护进程、CLI 客户端化、单一引擎不变式 | 4 人日 | ✅ A2、A3 过（Linux 上端到端验过） |
 | **M2.3** | b3 + b4：LPC/探测 + NCT6701D 驱动 | 6 人日 | B1、B2 过（本机对比） |
 | **M2.4** | a5 + a6 + a7：计划任务、故障处理、日志 | 4.5 人日 | A1、A4–A7 过 |
