@@ -8,6 +8,8 @@
 using System.Globalization;
 using System.IO.Pipes;
 using LibreHardwareMonitor.Hardware;
+// 命名空间和类同名（LibreHardwareMonitor.PawnIo.PawnIo），必须用别名。
+using PawnIoModule = LibreHardwareMonitor.PawnIo.PawnIo;
 
 namespace Limefan.LhmSidecar;
 
@@ -101,8 +103,84 @@ internal sealed class HardwareState : IDisposable
     }
 
     /// <summary>sidecar 自述，会出现在客户端的 "sidecar：…" 一行里。</summary>
-    public string Driver { get; } =
-        $"LibreHardwareMonitorLib {typeof(Computer).Assembly.GetName().Version} / .NET {Environment.Version}";
+    public string Driver { get; } = BuildDriver();
+
+    private static string BuildDriver()
+    {
+        string library = $"LibreHardwareMonitorLib {typeof(Computer).Assembly.GetName().Version} / .NET {Environment.Version}";
+        return PawnIoModule.IsInstalled ? $"{library} / PawnIO {PawnIoModule.Version}" : $"{library} / PawnIO 未安装";
+    }
+
+    /// <summary>
+    /// 开机能看出来"哪里不对"的提示。
+    ///
+    /// 存在的理由：LHM 的失败是**静默**的。主板那一路被 `Mutexes.WaitIsaBus(100)` 包着，
+    /// 拿不到 ISA 总线互斥体就整段跳过 Detect —— 结果就是"温度、风扇一个都没有"，
+    /// 而没有任何错误。真机上第一次跑就撞上了这种情况（CPU/GPU 有、主板没有）。
+    /// 所以这里把"某个硬件组一个传感器都没有"翻译成一句用户能照做的话。
+    /// </summary>
+    public List<string> Warnings()
+    {
+        List<string> warnings = new();
+
+        if (!PawnIoModule.IsInstalled)
+        {
+            warnings.Add(
+                "PawnIO 未安装：主板（Super I/O）与 CPU 的寄存器访问都不可用。" +
+                "装好 PawnIO（https://pawnio.eu）之后重启 sidecar。");
+        }
+
+        // 主板组：SuperIO 的传感器在 SubHardware 里，所以递归数。
+        int boardSensors = 0;
+        bool boardPresent = false;
+        foreach (IHardware hardware in _computer.Hardware)
+        {
+            if (hardware.HardwareType == HardwareType.Motherboard)
+            {
+                boardPresent = true;
+                boardSensors += CountInteresting(hardware);
+            }
+        }
+        if (boardSensors == 0)
+        {
+            warnings.Add(
+                (boardPresent
+                    ? "发现了主板，但一个温度/风扇/控制传感器都没有。"
+                    : "完全没有发现主板。") +
+                "常见原因：(1) PawnIO 没装或服务没起来；(2) 有别的程序占着 ISA 总线互斥体" +
+                "（HWiNFO、主板厂商的风扇工具、RGB 工具等）—— 关掉它们再试；" +
+                "(3) 这块主板的 Super I/O 芯片 LHM 还不支持。" +
+                "用 `limefan hardware report` 看 LHM 的原始检测结果（里面会写 Chip ID）。");
+        }
+
+        return warnings;
+    }
+
+    /// <summary>递归数一个硬件子树里我们关心的传感器。</summary>
+    private static int CountInteresting(IHardware hardware)
+    {
+        int count = hardware.Sensors.Count(sensor => Interesting.Contains(sensor.SensorType));
+        foreach (IHardware sub in hardware.SubHardware)
+        {
+            count += CountInteresting(sub);
+        }
+        return count;
+    }
+
+    /// <summary>每个硬件组的传感器数，放进报告里方便一眼看出哪一组是空的。</summary>
+    private string GroupSummary()
+    {
+        System.Text.StringBuilder text = new();
+        text.AppendLine("硬件组：");
+        foreach (IHardware hardware in _computer.Hardware)
+        {
+            text.AppendLine(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"  {hardware.HardwareType,-16} {hardware.Name,-28} 关心的传感器 {CountInteresting(hardware)} 个"));
+        }
+        return text.ToString();
+    }
 
     private void OnHardwareChanged(IHardware hardware)
     {
@@ -265,7 +343,7 @@ internal sealed class HardwareState : IDisposable
         {
             try
             {
-                return _computer.GetReport();
+                return GroupSummary() + Environment.NewLine + _computer.GetReport();
             }
             catch (Exception error)
             {
@@ -514,6 +592,7 @@ internal static class Program
                         Ok = true,
                         Protocol = Protocol.Version,
                         Driver = hardware.Driver,
+                        Warnings = hardware.Warnings(),
                     }, false);
 
                 case "list":

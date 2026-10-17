@@ -119,6 +119,12 @@ impl LhmHardware {
         self.client.as_ref().and_then(SidecarClient::driver)
     }
 
+    /// sidecar 在握手时给出的提示（PawnIO 没装、主板传感器一个都没有……）。
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        self.client.as_ref().map_or(&[], SidecarClient::warnings)
+    }
+
     /// 连续失败次数（引擎用它决定是否摘除后端）。
     #[must_use]
     pub const fn failures(&self) -> u32 {
@@ -319,6 +325,9 @@ impl Hardware for LhmHardware {
                 control.name,
                 control.paired_rpm.as_deref().unwrap_or("—")
             ));
+        }
+        for warning in self.warnings() {
+            text.push_str(&format!("⚠ {warning}\n"));
         }
         text.push_str("（`limefan hardware report` 可以拉取 sidecar 的完整硬件报告）\n");
         text

@@ -132,6 +132,8 @@ pub struct SidecarClient {
     pipe: PipeName,
     timeout: Duration,
     driver: Option<String>,
+    /// 握手时 sidecar 给出的提示（PawnIO 没装、主板传感器一个都没有……）。
+    warnings: Vec<String>,
     poisoned: bool,
 }
 
@@ -185,6 +187,7 @@ impl SidecarClient {
             pipe: pipe.clone(),
             timeout,
             driver: None,
+            warnings: Vec::new(),
             poisoned: false,
         };
 
@@ -198,6 +201,7 @@ impl SidecarClient {
             return Err(IpcError::ProtocolMismatch { theirs: version, ours: PROTOCOL_VERSION });
         }
         client.driver = response.driver;
+        client.warnings = response.warnings;
         Ok(client)
     }
 
@@ -210,6 +214,16 @@ impl SidecarClient {
     #[must_use]
     pub fn driver(&self) -> Option<&str> {
         self.driver.as_deref()
+    }
+
+    /// 握手时 sidecar 给出的提示。
+    ///
+    /// 存在的理由：LHM 的失败是**静默**的 —— 主板那一路拿不到 ISA 总线互斥体就整段跳过，
+    /// 结果"温度、风扇一个都没有"而没有任何错误。sidecar 把这种情况翻译成人能照做的话，
+    /// 我们负责把它显示出来。
+    #[must_use]
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// 改超时。

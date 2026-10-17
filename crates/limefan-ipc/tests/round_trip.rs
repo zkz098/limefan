@@ -54,6 +54,23 @@ fn handshake_reports_protocol_and_driver() {
     handle.join();
 }
 
+/// 握手时的提示必须能传到客户端。
+///
+/// 这是把 LHM 的**静默失败**（主板传感器一个都没有、没有任何错误）变成
+/// 用户能照做的一句话的唯一通道。
+#[test]
+fn handshake_warnings_reach_the_client() {
+    let mut sidecar = FakeSidecar::with_typical_hardware();
+    sidecar.set_warnings(vec!["PawnIO 未安装：主板与 CPU 的寄存器访问都不可用。".into()]);
+    let (pipe, handle) = start(sidecar, "warnings");
+
+    let client = connect(&pipe);
+    assert_eq!(client.warnings().len(), 1);
+    assert!(client.warnings()[0].contains("PawnIO"));
+    drop(client);
+    handle.join();
+}
+
 #[test]
 fn list_returns_every_sensor_with_its_lhm_identifier() {
     let (pipe, handle) = start(FakeSidecar::with_typical_hardware(), "list");

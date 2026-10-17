@@ -39,6 +39,7 @@ pub struct FakeSidecar {
     script: Vec<BTreeMap<String, Option<f32>>>,
     script_cursor: usize,
     driver: String,
+    warnings: Vec<String>,
     report: String,
 }
 
@@ -65,6 +66,7 @@ impl FakeSidecar {
             script: Vec::new(),
             script_cursor: 0,
             driver: format!("FakeLhm {PROTOCOL_VERSION}"),
+            warnings: Vec::new(),
             report: "fake sidecar report\n  Nuvoton NCT6687D\n".to_string(),
         }
     }
@@ -188,6 +190,11 @@ impl FakeSidecar {
         self.protocol_override = Some(protocol);
     }
 
+    /// 让握手带上提示（用于验证 warnings 能穿过协议）。
+    pub fn set_warnings(&mut self, warnings: Vec<String>) {
+        self.warnings = warnings;
+    }
+
     #[must_use]
     pub fn requests(&self) -> &[Request] {
         &self.requests
@@ -267,19 +274,12 @@ impl SidecarHandler for FakeSidecar {
         self.requests.push(request.clone());
 
         match request {
-            Request::Hello { .. } => match self.protocol_override {
-                Some(protocol) => Response {
-                    ok: true,
-                    protocol: Some(protocol),
-                    driver: Some(self.driver.clone()),
-                    ..Default::default()
-                },
-                None => Response {
-                    ok: true,
-                    protocol: Some(PROTOCOL_VERSION),
-                    driver: Some(self.driver.clone()),
-                    ..Default::default()
-                },
+            Request::Hello { .. } => Response {
+                ok: true,
+                protocol: Some(self.protocol_override.unwrap_or(PROTOCOL_VERSION)),
+                driver: Some(self.driver.clone()),
+                warnings: self.warnings.clone(),
+                ..Default::default()
             },
             Request::List => Response { ok: true, sensors: Some(self.sensors.clone()), ..Default::default() },
             Request::Snapshot => {

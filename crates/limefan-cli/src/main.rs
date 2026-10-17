@@ -543,6 +543,10 @@ fn hardware(settings: &SidecarSettings, store: &ProfileStore, command: HardwareC
             let (temps, rpms, controls) = session.hardware.inventory().counts();
             println!();
             println!("共 {temps} 个温度源、{rpms} 个转速传感器、{controls} 个可写控制点。");
+            for warning in session.hardware.warnings() {
+                println!();
+                println!("⚠ {warning}");
+            }
             Ok(())
         }
         HardwareCommand::Snapshot => {
@@ -654,6 +658,9 @@ fn doctor(settings: &SidecarSettings, store: &ProfileStore, source: &ConfigSourc
     println!("✓ 已连接（管道 {}）", session.hardware.pipe());
     if let Some(driver) = session.hardware.driver() {
         println!("  sidecar：{driver}");
+    }
+    for warning in session.hardware.warnings() {
+        println!("  ⚠ {warning}");
     }
 
     let sensors = session.hardware.sensors();
