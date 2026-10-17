@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// LibreHardwareMonitor 的薄封装。
+//
+// 这里只有四件事：枚举传感器、读值、写占空比、交还固件。**没有任何判断** ——
+// 判断都在 Rust 侧（crates/limefan-backend-lhm），因为那边能在 Linux 上跑测试。
+
+using System.Globalization;
+using System.IO.Pipes;
+using LibreHardwareMonitor.Hardware;
+
+namespace Limefan.LhmSidecar;
+
+/// <summary>递归刷新全部硬件（LHM 的标准用法）。</summary>
+internal sealed class UpdateVisitor : IVisitor
+{
+    public void VisitComputer(IComputer computer) => computer.Traverse(this);
+
+    public void VisitHardware(IHardware hardware)
+    {
+        hardware.Update();
+        foreach (IHardware sub in hardware.SubHardware)
+        {
+            sub.Accept(this);
+        }
+    }
+
+    public void VisitSensor(ISensor sensor)
+    {
+        // 本程序不消费 LHM 的传感器级回调。
+    }
+
+    public void VisitParameter(IParameter parameter)
+    {
+        // 同上。
+    }
+}
+
+internal sealed class SidecarOptions
+{
+    public bool Cpu { get; init; } = true;
+    public bool Gpu { get; init; } = true;
+    public bool Memory { get; init; } = true;
+    public bool Motherboard { get; init; } = true;
+    public bool Controller { get; init; } = true;
+    public bool Psu { get; init; }
+    /// <summary>默认关闭：SMART 探测慢，而且要在部分平台上会唤醒停转的盘。</summary>
+    public bool Storage { get; init; }
+    public bool Battery { get; init; }
+}
+
+/// <summary>LHM 的计算机实例与传感器索引。</summary>
+internal sealed class HardwareState : IDisposable
+{
+    /// <summary>本程序只关心这三类。</summary>
+    private static readonly SensorType[] Interesting =
+    {
+        SensorType.Temperature,
+        SensorType.Fan,
+        SensorType.Control,
+    };
+
+    private readonly Computer _computer;
+    private readonly UpdateVisitor _visitor = new();
+    private readonly object _gate = new();
+
+    /// <summary>identifier → 传感器。控制点也在里面（<see cref="SensorType.Control"/>）。</summary>
+    private readonly Dictionary<string, ISensor> _sensors = new(StringComparer.Ordinal);
+
+    /// <summary>identifier → 可写的 <see cref="IControl"/>（只有它能出现在这里）。</summary>
+    private readonly Dictionary<string, IControl> _controls = new(StringComparer.Ordinal);
+
+    /// <summary>上一条真正交给 LHM 的值，用来实现 <c>force</c>。</summary>
+    private readonly Dictionary<string, float> _lastWritten = new(StringComparer.Ordinal);
+
+    private int _generation;
+
+    public HardwareState(SidecarOptions options)
+    {
+        _computer = new Computer
+        {
+            IsCpuEnabled = options.Cpu,
+            IsGpuEnabled = options.Gpu,
+            IsMemoryEnabled = options.Memory,
+            IsMotherboardEnabled = options.Motherboard,
+            IsControllerEnabled = options.Controller,
+            IsPsuEnabled = options.Psu,
+            IsStorageEnabled = options.Storage,
+            IsBatteryEnabled = options.Battery,
+        };
+        // 我们不消费历史值，关掉它可以省下每个传感器一个环形缓冲。
+        _computer.Open();
+        lock (_gate)
+        {
+            RebuildIndex();
+        }
+
+        // 热插拔 GPU / 外接硬盘盒时 LHM 会增删硬件；下一次 list 就能看到新的 id。
+        _computer.HardwareAdded += OnHardwareChanged;
+        _computer.HardwareRemoved += OnHardwareChanged;
+    }
+
+    /// <summary>sidecar 自述，会出现在客户端的 "sidecar：…" 一行里。</summary>
+    public string Driver { get; } =
+        $"LibreHardwareMonitorLib {typeof(Computer).Assembly.GetName().Version} / .NET {Environment.Version}";
+
+    private void OnHardwareChanged(IHardware hardware)
+    {
+        lock (_gate)
+        {
+            _generation++;
+        }
+    }
+
+    private void RebuildIndex()
+    {
+        _sensors.Clear();
+        _controls.Clear();
+        foreach (IHardware hardware in _computer.Hardware)
+        {
+            Index(hardware);
+        }
+    }
+
+    private void Index(IHardware hardware)
+    {
+        foreach (ISensor sensor in hardware.Sensors)
+        {
+            if (!Interesting.Contains(sensor.SensorType))
+            {
+                continue;
+            }
+            string id = sensor.Identifier.ToString();
+            _sensors[id] = sensor;
+            // 只有 sensor.Control != null 的才是真正可写的控制点。
+            if (sensor.SensorType == SensorType.Control && sensor.Control is { } control)
+            {
+                _controls[id] = control;
+            }
+        }
+        foreach (IHardware sub in hardware.SubHardware)
+        {
+            Index(sub);
+        }
+    }
+
+    public List<SensorDto> List()
+    {
+        lock (_gate)
+        {
+            return _sensors.Values
+                .Select(sensor => new SensorDto
+                {
+                    Id = sensor.Identifier.ToString(),
+                    Name = sensor.Name,
+                    Hardware = sensor.Hardware.Name ?? "未知硬件",
+                    Type = sensor.SensorType.ToString(),
+                    Controllable = sensor.Control is not null,
+                })
+                .OrderBy(dto => dto.Id, StringComparer.Ordinal)
+                .ToList();
+        }
+    }
+
+    /// <summary>快照。三类读数分别回填，读不到的写成 <c>null</c>。</summary>
+    public (Dictionary<string, float?> Temps, Dictionary<string, float?> Rpms, Dictionary<string, float?> Duties, List<string> Warnings) Snapshot()
+    {
+        List<string> warnings = new();
+        lock (_gate)
+        {
+            if (_generation > 0)
+            {
+                // 清单变了：重新索引一次，否则新硬件上的传感器读不到。
+                _generation = 0;
+                RebuildIndex();
+            }
+            try
+            {
+                _visitor.VisitComputer(_computer);
+            }
+            catch (Exception error)
+            {
+                // 单个硬件读失败不该让整次快照失败：把它记成警告，其余照常返回。
+                warnings.Add($"刷新传感器时出错：{error.Message}");
+            }
+
+            Dictionary<string, float?> temps = new(StringComparer.Ordinal);
+            Dictionary<string, float?> rpms = new(StringComparer.Ordinal);
+            Dictionary<string, float?> duties = new(StringComparer.Ordinal);
+            foreach (ISensor sensor in _sensors.Values)
+            {
+                string id = sensor.Identifier.ToString();
+                switch (sensor.SensorType)
+                {
+                    case SensorType.Temperature:
+                        temps[id] = Sanitize(sensor.Value);
+                        break;
+                    case SensorType.Fan:
+                        rpms[id] = Sanitize(sensor.Value);
+                        break;
+                    case SensorType.Control:
+                        duties[id] = Sanitize(_controls.ContainsKey(id) ? sensor.Value : null);
+                        break;
+                }
+            }
+            return (temps, rpms, duties, warnings);
+        }
+    }
+
+    /// <summary>
+    /// <c>NaN</c>/<c>±Inf</c> 一律当成"读不到"。System.Text.Json 默认拒绝这些字面量，
+    /// 而且对我们来说它们本来也不是有效读数。
+    /// </summary>
+    private static float? Sanitize(float? value) =>
+        value is null || !float.IsFinite(value.Value) ? null : value;
+
+    public void SetPercent(string id, float percent, bool force)
+    {
+        lock (_gate)
+        {
+            if (!_controls.TryGetValue(id, out IControl? control))
+            {
+                if (_sensors.TryGetValue(id, out ISensor? sensor))
+                {
+                    // 存在但不是可写控制点（例如只读的 Control 读数，或者温度传感器）
+                    throw new UnsupportedSensorException(
+                        $"{id} 是 {sensor.SensorType} 传感器，不能写");
+                }
+                throw new UnknownSensorException($"没有这个传感器：{id}");
+            }
+
+            // force 的语义：即使这个值与硬件缓存相同，也必须产生一次真实寄存器写。
+            // 部分 Super I/O / EC 会忽略"没有变化"的写入，所以先顶一个不同的值。
+            if (force && _lastWritten.TryGetValue(id, out float previous) && Math.Abs(previous - percent) < 0.5f)
+            {
+                control.SetSoftware(percent >= 99f ? 98f : percent + 1f);
+            }
+            control.SetSoftware(percent);
+            _lastWritten[id] = percent;
+        }
+    }
+
+    /// <summary>交还固件缺省（BIOS 曲线 / 显卡的 zero-RPM 自动模式）。</summary>
+    public void RestoreDefault(string id)
+    {
+        lock (_gate)
+        {
+            if (!_controls.TryGetValue(id, out IControl? control))
+            {
+                if (_sensors.TryGetValue(id, out ISensor? sensor))
+                {
+                    throw new UnsupportedSensorException(
+                        $"{id} 是 {sensor.SensorType} 传感器，不能交还");
+                }
+                throw new UnknownSensorException($"没有这个传感器：{id}");
+            }
+            control.SetDefault();
+            _lastWritten.Remove(id);
+        }
+    }
+
+    public string Report()
+    {
+        lock (_gate)
+        {
+            try
+            {
+                return _computer.GetReport();
+            }
+            catch (Exception error)
+            {
+                return $"生成报告失败：{error.Message}";
+            }
+        }
+    }
+
+    public int SensorCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _sensors.Count;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        _computer.HardwareAdded -= OnHardwareChanged;
+        _computer.HardwareRemoved -= OnHardwareChanged;
+        try
+        {
+            _computer.Close();
+        }
+        catch (Exception)
+        {
+            // 关闭路径上的异常没有意义：进程本来就要退了。
+        }
+    }
+}
+
+internal sealed class UnknownSensorException(string message) : Exception(message);
+
+internal sealed class UnsupportedSensorException(string message) : Exception(message);
+
+internal static class Program
+{
+    private static int Main(string[] args)
+    {
+        string? pipeName = null;
+        bool storage = false;
+        bool help = false;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--pipe":
+                    pipeName = i + 1 < args.Length ? args[++i] : null;
+                    if (string.IsNullOrWhiteSpace(pipeName))
+                    {
+                        Console.Error.WriteLine("--pipe 需要一个名字");
+                        return 1;
+                    }
+                    break;
+                case "--storage":
+                    storage = true;
+                    break;
+                case "--help":
+                case "-h":
+                    help = true;
+                    break;
+                default:
+                    Console.Error.WriteLine($"无法识别的参数：{args[i]}");
+                    return 1;
+            }
+        }
+
+        if (help)
+        {
+            Console.WriteLine(
+                """
+                lhm-sidecar —— 把 LibreHardwareMonitor 通过命名管道暴露给 limefan。
+
+                用法：lhm-sidecar [--pipe NAME] [--storage]
+
+                  --pipe NAME   管道名（默认 limefan-lhm，即 \\.\pipe\limefan-lhm）
+                  --storage     同时枚举硬盘（SMART 探测较慢，默认关闭）
+                  --help        显示这份说明
+
+                说明：需要管理员权限才能加载 LHM 的底层驱动并写风扇寄存器。
+                """);
+            return 0;
+        }
+
+        pipeName ??= Protocol.DefaultPipe;
+        return Run(pipeName, new SidecarOptions { Storage = storage });
+    }
+
+    private static int Run(string pipeName, SidecarOptions options)
+    {
+        // 同一个管道名只允许一个 sidecar：否则两个进程会抢着写同一批寄存器。
+        using Mutex mutex = new(initiallyOwned: true, $"Global\\limefan-lhm-{pipeName}", out bool isFirst);
+        if (!isFirst)
+        {
+            Console.Error.WriteLine($"已经有一个 sidecar 在使用管道 `{pipeName}`");
+            return 1;
+        }
+
+        using HardwareState hardware = new(options);
+        Console.Error.WriteLine($"lhm-sidecar 就绪：管道 {pipeName}，{hardware.SensorCount} 个传感器");
+        Console.Error.WriteLine($"驱动：{hardware.Driver}");
+
+        bool running = true;
+        while (running)
+        {
+            // 每条连接都要一个新的 NamedPipeServerStream：一个实例只能服务一次连接。
+            try
+            {
+                using NamedPipeServerStream server = new(
+                    pipeName,
+                    PipeDirection.InOut,
+                    maxNumberOfServerInstances: 1,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.None);
+                server.WaitForConnection();
+                running = Serve(server, hardware);
+            }
+            catch (IOException error)
+            {
+                // 客户端在握手/写入途中断开，或者管道被另一个进程抢走：继续等下一次连接。
+                Console.Error.WriteLine($"连接中断：{error.Message}");
+            }
+        }
+
+        // 退出前把全部控制权交还固件。这样即使用户直接关掉 limefan，
+        // 风扇也不会锁死在我们最后写入的值上。
+        RestoreAll(hardware);
+        return 0;
+    }
+
+    private static void RestoreAll(HardwareState hardware)
+    {
+        foreach (SensorDto sensor in hardware.List())
+        {
+            if (!sensor.Controllable)
+            {
+                continue;
+            }
+            try
+            {
+                hardware.RestoreDefault(sensor.Id);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"交还 {sensor.Id} 失败：{error.Message}");
+            }
+        }
+    }
+
+    /// <summary>处理一条连接。返回 <c>false</c> 表示收到 shutdown。</summary>
+    private static bool Serve(Stream stream, HardwareState hardware)
+    {
+        while (true)
+        {
+            byte[]? frame;
+            try
+            {
+                frame = Framing.ReadFrame(stream);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"读取失败，断开这条连接：{error.Message}");
+                return true;
+            }
+            if (frame is null)
+            {
+                return true; // 客户端断开
+            }
+
+            Request? request;
+            try
+            {
+                request = System.Text.Json.JsonSerializer.Deserialize<Request>(frame, Protocol.Json);
+            }
+            catch (Exception error)
+            {
+                Framing.WriteResponse(stream, Response.Failure(ErrorKinds.InvalidRequest, $"报文无法解析：{error.Message}"));
+                continue;
+            }
+            if (request?.Op is null)
+            {
+                Framing.WriteResponse(stream, Response.Failure(ErrorKinds.InvalidRequest, "报文缺少 op"));
+                continue;
+            }
+
+            (Response response, bool shutdown) = Dispatch(request, hardware);
+            try
+            {
+                Framing.WriteResponse(stream, response);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine($"回写失败，断开这条连接：{error.Message}");
+                return true;
+            }
+            if (shutdown)
+            {
+                return false;
+            }
+        }
+    }
+
+    private static (Response, bool) Dispatch(Request request, HardwareState hardware)
+    {
+        try
+        {
+            switch (request.Op)
+            {
+                case "hello":
+                    return (new Response
+                    {
+                        Ok = true,
+                        Protocol = Protocol.Version,
+                        Driver = hardware.Driver,
+                    }, false);
+
+                case "list":
+                    return (new Response { Ok = true, Sensors = hardware.List() }, false);
+
+                case "snapshot":
+                {
+                    (Dictionary<string, float?> temps,
+                        Dictionary<string, float?> rpms,
+                        Dictionary<string, float?> duties,
+                        List<string> warnings) = hardware.Snapshot();
+                    return (new Response
+                    {
+                        Ok = true,
+                        Temps = temps,
+                        Rpms = rpms,
+                        Duties = duties,
+                        Warnings = warnings.Count > 0 ? warnings : null,
+                    }, false);
+                }
+
+                case "set":
+                {
+                    if (request.Id is null || request.Percent is null)
+                    {
+                        return (Response.Failure(ErrorKinds.InvalidRequest, "set 需要 id 与 percent"), false);
+                    }
+                    float percent = request.Percent.Value;
+                    if (!float.IsFinite(percent) || percent < 0f || percent > 100f)
+                    {
+                        return (Response.Failure(
+                            ErrorKinds.InvalidRequest,
+                            string.Create(CultureInfo.InvariantCulture, $"percent 必须落在 0..=100，收到 {percent}")), false);
+                    }
+                    hardware.SetPercent(request.Id, percent, request.Force ?? false);
+                    return (Response.Succeed(), false);
+                }
+
+                case "restore":
+                {
+                    if (request.Id is null)
+                    {
+                        return (Response.Failure(ErrorKinds.InvalidRequest, "restore 需要 id"), false);
+                    }
+                    hardware.RestoreDefault(request.Id);
+                    return (Response.Succeed(), false);
+                }
+
+                case "report":
+                    return (new Response { Ok = true, Report = hardware.Report() }, false);
+
+                case "shutdown":
+                    return (Response.Succeed(), true);
+
+                default:
+                    return (Response.Failure(ErrorKinds.InvalidRequest, $"未知操作：{request.Op}"), false);
+            }
+        }
+        catch (UnknownSensorException error)
+        {
+            return (Response.Failure(ErrorKinds.UnknownSensor, error.Message), false);
+        }
+        catch (UnsupportedSensorException error)
+        {
+            return (Response.Failure(ErrorKinds.Unsupported, error.Message), false);
+        }
+        catch (Exception error)
+        {
+            // 驱动层的异常（LHM 内部、WinRing0/PawnIO 加载失败……）都归到 driver。
+            return (Response.Failure(ErrorKinds.Driver, error.Message), false);
+        }
+    }
+}

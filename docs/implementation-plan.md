@@ -149,8 +149,9 @@ limefan/
 ├─ crates/
 │  ├─ limefan-core/              # 领域层：曲线、控制输出级、迟滞、校准（无平台依赖）
 │  ├─ limefan-config/            # TOML 配置：模型 / 校验 / 迁移 / 多配置档
-│  ├─ limefan-engine/            # Hardware trait + 1 Hz 控制环 + MockHardware + 后端合并
-│  ├─ limefan-backend-lhm/       # M1：LHM sidecar 客户端（命名管道）
+│  ├─ limefan-ipc/               # sidecar 协议 / 帧编解码 / 客户端与服务端 / FakeSidecar
+│  ├─ limefan-engine/            # Hardware trait + 1 Hz 控制环 + MockHardware + 后端合并 + 空跑包装
+│  ├─ limefan-backend-lhm/       # LHM sidecar 后端（纯管道客户端，无 FFI、无 .NET 依赖）
 │  ├─ limefan-backend-pawnio/    # M2：PawnIO FFI + LpcIO/EC + 芯片驱动
 │  ├─ limefan-backend-nvapi/     # M3：NVIDIA 温度（+后期风扇）
 │  ├─ limefan-backend-adlx/      # M3：AMD 温度
@@ -481,18 +482,35 @@ if up || down { prev = t; true } else { false }
 导入器会在 M1.6 单独做，那时只需一个 `import::fancontrol` 模块把 camelCase/PascalCase 的
 JSON 映射到我们的模型（包括 `"20,0"` 形式的点、内联曲线、`OneWayHysteresis`、GPU 标识归一化）。
 
-### M1.5 — 真实硬件（3 周）`m1.5-hardware`
-> 接入方式已定：**自研独立进程 sidecar**。为什么不复用现成的 `lhm-sys` / `lhm-client`
+### M1.5 — 真实硬件（3 周）`m1.5-hardware` —— **已完成（待真机验收）**
+
+> 接入方式：**自研独立进程 sidecar**。为什么不复用现成的 `lhm-sys` / `lhm-client`
 > （结论：它们全族只读，没有 PWM 写入口），见 [ADR 0001](adr/0001-lhm-integration.md)。
 
-* [ ] `lhm-sidecar/`：.NET 小 exe（`LibreHardwareMonitorLib`），四个操作
-      `list` / `snapshot`（整机原子快照）/ `set { percent, force }` / `restore`
-* [ ] `limefan-backend-lhm`：命名管道客户端（协议 + 编码 + 一个能在 Linux 上跑的管道 mock，
-      协议本身用 Rust 写的假 sidecar 做端到端测试）
-* [ ] `limefan-sensors`：硬盘温度（Storage API）
-* [ ] CLI：`sample` / `set-duty` / `watch`，以及首次运行的硬件引导（从真实硬件生成配置模板）
-* [ ] `CalibrationScanner`：自动校准状态机（纯状态机，无硬件可单测）+ HIL 录制/回放夹具
-* **验收**：一台真实机器上，CLI 用导入的配置把 4 个风扇控住
+* [x] `limefan-ipc`：协议（JSON + 长度前缀帧）、同步客户端、服务端、
+      **`FakeSidecar`**（含占空比→转速模型与 `force` 语义）
+* [x] `lhm-sidecar/`：.NET 小 exe（`LibreHardwareMonitorLib` 0.9.6），四个操作
+      `list` / `snapshot`（整机快照）/ `set { percent, force }` / `restore`；
+      协议契约写在 `lhm-sidecar/README.md`，由 Rust 侧测试盯着
+* [x] `limefan-backend-lhm`：`Hardware` 实现 + 配对推导 + 失败重连；
+      纯管道客户端，无 FFI、无 .NET 依赖，Linux 上可全量测试
+* [x] `limefan-engine`：`CompositeHardware`（多后端合并）、
+      **`DryRunHardware`**（空跑：转发读取、拦下写入）
+* [x] CLI：`hardware list|snapshot|watch|set|restore|report|doctor`，
+      以及 `sim --backend lhm [--apply]`
+* [x] CI：`sidecar` job（`dotnet build` 在 Linux 上编译 C# —— 不能跑，但能挡住笔误）
+* [ ] `limefan-sensors`：硬盘温度（走 sidecar 的 `--storage`，独立 crate 暂不需要）
+* [ ] `CalibrationScanner`：自动校准状态机 + HIL 录制/回放夹具
+* **验收**：`profile init → hardware doctor → sim --backend lhm → sim --apply` 全流程通过；
+  **真机验收（≥2 台主板）待补**
+
+**这一轮特意做的两件安全设计**
+
+1. **写 PWM 需要显式确认**：`hardware set` 不带 `--yes` 只打印"将要做什么"；
+   `sim --backend lhm` 不带 `--apply` 走 `DryRunHardware`，一次寄存器都不写。
+2. **退出即交还固件**：`Engine::drop → restore_all()`，sidecar 退出时也会再交还一次。
+   实测验证：`sim --apply` 退出后占空比读回来是"读不到"（= 控制权已不在我们手上），
+   而不是 0%。
 
 ### M2 — 自研硬件层（5 周）`m2-pawnio`
 * `limefan-backend-pawnio`：`libloading` FFI + `LpcIO` / `LpcACPIEC` + ISA 总线互斥 + 芯片探测
@@ -721,10 +739,53 @@ cargo check --workspace --target x86_64-pc-windows-gnu 通过
 profile init → validate → sim --script                全流程无警告
 ```
 
-### M1.5 —— 下一步
+### M1.5 —— 已完成
 
-1. `lhm-sidecar/` + `limefan-backend-lhm`（.NET AOT + 命名管道 + postcard），
-   协议里带一个可在 Linux 上跑的管道 mock，保证协议本身有测试；
-2. 从真实硬件生成配置模板（取代现在的"示例硬件"模板），`profile init` 一步到位；
-3. `CalibrationScanner` 自动校准状态机 + HIL 录制/回放；
-4. CLI 补 `sample` / `set-duty` / `watch`。
+```
+crates/limefan-ipc/                 新增
+  protocol.rs    请求/响应/错误分类/快照载荷（JSON；与 C# 侧逐字段对应）
+  framing.rs     4 字节小端长度 + 载荷；管道名校验
+  client.rs      同步请求/响应 + 收发超时 + 瞬时错误分类 + 带重试连接
+  server.rs      服务端（accept 循环 + 处理器 trait），spawn 返回时监听器已就绪
+  fake.rs        FakeSidecar：内存硬件模型、占空比→分段线性转速、force 语义、脚本化温度
+  examples/fake-sidecar.rs   可执行演示/联调用的假 sidecar
+
+crates/limefan-backend-lhm/         新增
+  inventory.rs   传感器种类映射 + 控制点↔转速传感器配对（纯函数，全部可单测）
+  hardware.rs    Hardware 实现、失败重连、清单变化标记、按清单补齐快照键
+  process.rs     拉起/结束 sidecar 子进程、start_if_needed、discover_executable
+
+crates/limefan-engine/
+  dry_run.rs     DryRunHardware：转发读取、拦下写入（`--apply` 的开关）
+  composite.rs   CompositeHardware：多后端合并、按 id 路由写入
+
+crates/limefan-cli/
+  hardware list|snapshot|watch|set|restore|report|doctor
+  sim --backend fake|lhm [--apply]
+
+lhm-sidecar/                        新增（C#，net8.0-windows）
+  src/Protocol.cs   扁平 DTO + 帧编解码 + 错误分类常量
+  src/Hardware.cs   LHM 封装、UpdateVisitor、传感器索引、force 实现、退出时交还固件
+  README.md         协议参考 + 必须满足的 8 条语义契约
+
+docs/adr/0001-lhm-integration.md    为什么不用 lhm-sys（只读）以及为什么是独立进程
+```
+
+**验收结果**
+
+```
+cargo test --workspace                                259 个测试全绿
+cargo clippy --workspace --all-targets -D warnings    0 告警
+cargo check --workspace --target x86_64-pc-windows-gnu 通过
+dotnet build lhm-sidecar -c Release                   0 警告 0 错误（在 Linux 上）
+fake-sidecar + hardware list/snapshot/doctor/set      端到端通过
+sim --backend lhm（空跑）                             硬件占空比不变
+sim --backend lhm --apply                             写入生效；退出后控制权已交还固件
+```
+
+### M2 —— 下一步
+
+1. **真机验收**：Nuvoton 与 ITE 各一台主板，跑完 `hardware doctor` + `sim --apply`；
+2. 从真实硬件生成配置模板（取代"示例硬件"模板），让 `profile init` 一步到位；
+3. `CalibrationScanner` 自动校准状态机（纯状态机，可无硬件单测）+ HIL 录制/回放；
+4. 纯 Rust PawnIO 后端（`limefan-backend-pawnio`），与 LHM 后端按芯片逐步切换。

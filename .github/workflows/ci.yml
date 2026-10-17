@@ -48,6 +48,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --target x86_64-pc-windows-gnu
 
+  # C# sidecar 必须在每个 PR 上编译通过。不能运行（需要 Windows + 驱动），
+  # 但"能编译"已经能挡住绝大多数笔误，而且不需要 Windows runner。
+  sidecar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build lhm-sidecar
+        run: |
+          dotnet build lhm-sidecar -c Release \
+            -p:EnableWindowsTargeting=true \
+            -p:TreatWarningsAsErrors=true
+
   deny:
     runs-on: ubuntu-latest
     steps:

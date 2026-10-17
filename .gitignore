@@ -6,3 +6,7 @@
 /.idea
 /.vscode
 *.snap.new
+
+# .NET（lhm-sidecar）
+/lhm-sidecar/bin/
+/lhm-sidecar/obj/

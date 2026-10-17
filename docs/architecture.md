@@ -54,10 +54,34 @@ limefan-ui.exe        （Slint，非提权）
 * 硬件后端有两种存在形式：**进程内**（自研 PawnIO，M2）与**独立进程**（LHM sidecar，M1.5）。
   为什么 LHM 走独立进程、以及为什么不复用现成的 `lhm-*` crate：
   [ADR 0001](adr/0001-lhm-integration.md)。
+* **sidecar 只做 LHM 的忠实镜像**（枚举、读数、写数、交还固件），"哪些算温度源""谁和谁配对"
+  这类语义全部在 Rust 侧（`limefan-backend-lhm/src/inventory.rs`）——因为那边能在 Linux 上跑测试。
+  协议参考与必须满足的语义契约见 [`lhm-sidecar/README.md`](../lhm-sidecar/README.md)。
+* **协议选 JSON 而不是二进制格式**：另一端是 .NET，两边零依赖能读写、出问题能直接看字节；
+  1 Hz 下 10–20 KB/tick 完全无所谓。
+* **写 PWM 默认是关的**：`sim --backend lhm` 不带 `--apply` 会走 [`DryRunHardware`]，
+  转发全部读取、把写入记下来但不真的写；`hardware set` 不带 `--yes` 只打印意图。
 * 为什么不像对标实现那样让 UI 直接持权：管理员权限的 UI 会带来 UAC 弹窗、
   拖放失效、输入法受限等问题，而且把驱动 IOCTL 暴露在交互式进程里。
 * 服务只暴露**语义化操作**（`SetManual`、`AssignCurve`、`LoadConfig`…），
   不暴露任何原始端口/寄存器访问接口——即使有人拿到了管道句柄，也写不了任意寄存器。
+
+## 进程与线程模型（M1.5 已落地的部分）
+
+```
+limefan --spawn-sidecar …            （CLI 或以后的 limefan-service）
+   │  SidecarProcess::start_if_needed
+   ▼
+lhm-sidecar.exe  ── \\.\pipe\limefan-lhm ──  limefan-ipc（同步请求/响应 + 超时）
+   │                                              → limefan-backend-lhm
+   └── LibreHardwareMonitorLib → PawnIO/WinRing0 → Super I/O / EC / GPU
+```
+
+* 谁需要谁拉起，谁拉起谁负责关掉（`SidecarProcess` 的 `Drop`）。
+* 连接失败有重试，但**控制环里的重试必须短**（`RECONNECT_ATTEMPTS = 3`）：
+  1 Hz 的 tick 预算不能被一个坏掉的 sidecar 吃掉；连续失败由引擎按"连续 5 次"摘除。
+* sidecar 退出时会把全部控制权交还固件；`Engine::drop` 也会交还一次。两条路都走，
+  因为"风扇锁死在某个转速"是这类软件最糟糕的失败方式。
 
 ## 一次 tick 的数据流
 

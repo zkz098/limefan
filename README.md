@@ -32,7 +32,7 @@ limefan 是一个 Windows 风扇控制软件：读温度、按曲线算占空比
 |---|---|---|
 | **M0 地基** | 领域层（曲线/控制/校准）、引擎骨架、模拟后端、CLI 调试台、CI | ✅ 完成 |
 | **M1 可用** | TOML 配置（读写/校验/迁移/多配置档）、配置驱动的模拟回归 | ✅ 完成 |
-| M1.5 真实硬件 | LibreHardwareMonitor sidecar、真实读写、CLI `set-duty` | 🚧 进行中 |
+| **M1.5 真实硬件** | LHM sidecar（独立进程）、命名管道协议、真实读写、空跑模式、`hardware` 诊断 | ✅ 完成（待真机验收） |
 | M2 纯 Rust | PawnIO 后端（Nuvoton / ITE / MSR） | ⬜ |
 | M3 GPU | NVIDIA / AMD 温度（风扇控制标实验性） | ⬜ |
 | M4 服务与 UI | Windows 服务、Slint UI、托盘、自动校准向导 | ⬜ |
@@ -42,8 +42,12 @@ limefan 是一个 Windows 风扇控制软件：读温度、按曲线算占空比
 
 ## 试一试
 
-现在还没有真实硬件后端，但**配置、校验、控制逻辑都是真的**——可以完整跑一遍闭环，
-而且配置文件的解析/校验完全不需要硬件：
+不接真实硬件也能跑通全链路：内置的假 sidecar 实现了与真实 sidecar 完全相同的协议，
+所以 `hardware` 命令和 `sim --backend lhm` 都能立刻用上。
+
+### 不需要任何硬件
+
+配置、校验、控制逻辑都是真的：
 
 ```bash
 git clone https://github.com/limefan/limefan && cd limefan
@@ -81,6 +85,36 @@ cargo run -p limefan-cli -- sim --ticks 8 --script temps.txt
 # 也可以按 id 指定多个传感器，`-` 表示"读不到"
 printf '/amdcpu/0/temperature/0=80; /lpc/nct6687d/temperature/0=-\n' > temps.txt
 cargo run -p limefan-cli -- sim --ticks 3 --script temps.txt --format csv
+```
+
+### 接真实硬件（Windows）
+
+```bash
+# 1) 编译 sidecar（需要 .NET SDK 8；产物自带运行时）
+dotnet build lhm-sidecar -c Release
+
+# 2) 把 lhm-sidecar.exe 放在 limefan.exe 旁边，然后自动拉起它
+limefan --spawn-sidecar hardware list
+
+# 3) 我的配置在这台机器上能用吗？（检查每个引用的 id 是否存在、控制点有没有配对转速）
+limefan --spawn-sidecar hardware doctor
+
+# 4) 空跑：算出并打印控制指令，但一个寄存器都不写
+limefan --spawn-sidecar sim --backend lhm --ticks 10
+
+# 5) 确认无误后真的开始控（退出时会把控制权交还固件）
+limefan --spawn-sidecar sim --backend lhm --apply
+```
+
+写 PWM 是这套软件里唯一有物理后果的操作，所以默认只做空跑：
+`sim --backend lhm` 不带 `--apply` 走 `DryRunHardware`，`hardware set` 不带 `--yes` 只打印意图。
+
+没有 Windows 机器时，可以用假 sidecar 验证同一套链路：
+
+```bash
+cargo run -p limefan-ipc --example fake-sidecar -- --pipe limefan-lhm
+limefan --sidecar-pipe limefan-lhm hardware doctor
+limefan sim --backend lhm --ticks 10
 ```
 
 ## 配置文件
@@ -127,18 +161,22 @@ step_down = 8.0
 | [`docs/implementation-plan.md`](docs/implementation-plan.md) | 里程碑、工作分解、依赖清单、风险登记册 |
 | [`docs/fancontrol-internals.md`](docs/fancontrol-internals.md) | 对标实现的内部机制分析（仅用于行为规格研究） |
 | [`docs/rust-slint-feasibility.md`](docs/rust-slint-feasibility.md) | 技术选型可行性论证 |
+| [`lhm-sidecar/README.md`](lhm-sidecar/README.md) | sidecar 线协议参考 + 必须满足的语义契约 |
 | [`docs/adr/`](docs/adr/) | 架构决策记录（含"评估过并否掉"的结论与证据） |
 
 ## 仓库结构
 
 ```
 crates/
-  limefan-core/      领域层：曲线 / 控制输出级 / 迟滞 / 校准（无平台依赖，100+ 单元测试）
-  limefan-config/    TOML 配置：模型 / 校验 / 版本迁移 / 多配置档
-  limefan-engine/    硬件 trait / 1 Hz 控制环 / 模拟后端 / 后端合并
-  limefan-cli/       调试 CLI：profile / validate / sim / list-sensors / show
-docs/                规格与设计文档
-tools/               辅助脚本（反编译分析、HIL 夹具）
+  limefan-core/        领域层：曲线 / 控制输出级 / 迟滞 / 校准（无平台依赖，100+ 单元测试）
+  limefan-config/      TOML 配置：模型 / 校验 / 版本迁移 / 多配置档
+  limefan-ipc/         sidecar 协议 / 帧编解码 / 客户端与服务端 / FakeSidecar
+  limefan-engine/      硬件 trait / 1 Hz 控制环 / 模拟后端 / 后端合并 / 空跑包装
+  limefan-backend-lhm/ LHM sidecar 后端（纯管道客户端，无 FFI、无 .NET 依赖）
+  limefan-cli/         调试 CLI：profile / validate / sim / hardware
+lhm-sidecar/           .NET sidecar（LHM 的忠实镜像；协议参考在同目录 README）
+docs/                  规格与设计文档（含 ADR：评估过并否掉的方案）
+tools/                 辅助脚本（反编译分析、HIL 夹具）
 ```
 
 ## 开发

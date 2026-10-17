@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    LHM sidecar：一个只做一件事的小进程 —— 把 LibreHardwareMonitor 看到的东西
+    通过命名管道原样说出去，并把收到的占空比写回去。
+
+    它**不做任何判断**：哪些算温度源、哪个控制点和哪个转速传感器配对、
+    什么时候该写 0% 而不是交还固件……全部是 Rust 侧的决定
+    （见 crates/limefan-backend-lhm/src/inventory.rs）。
+    这样"我们的语义"可以在 Linux 上跑测试，而这边的代码只需要能被眼睛审完。
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- LHM 的运行时资产是按 win-x64/win-arm64 分发的，所以显式声明 windows。 -->
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>lhm-sidecar</AssemblyName>
+    <RootNamespace>Limefan.LhmSidecar</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- 让我们能在 Linux CI 上编译它（只是不能运行）。 -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- 单文件、自带运行时：用户不需要装 .NET。 -->
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 稳定版。升级时要同步更新文档里的"驱动自述"示例。 -->
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+  </ItemGroup>
+
+</Project>

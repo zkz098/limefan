@@ -14,11 +14,13 @@
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
 pub mod composite;
+pub mod dry_run;
 pub mod engine;
 pub mod hardware;
 pub mod mock;
 
 pub use composite::CompositeHardware;
+pub use dry_run::{DryRunHardware, DryRunWrite};
 pub use engine::{ControlSnapshot, Engine, EngineError, MAX_REFRESH_FAILURES, Snapshot, TICK};
 
 // 配置模型住在 `limefan-config`；这里 re-export 是为了让调用方只需要依赖一个 crate。

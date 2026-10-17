@@ -16,5 +16,7 @@ path = "src/main.rs"
 limefan-core = { workspace = true }
 limefan-config = { workspace = true }
 limefan-engine = { workspace = true }
+limefan-ipc = { workspace = true }
+limefan-backend-lhm = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }
