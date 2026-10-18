@@ -314,7 +314,11 @@ export component MainWindow inherits Window {
     callback curve_saved_mix(string, string, string);
 
     // ------------------------------------------------------------ 布局架构
+    // ------------------------------------------------------------ 布局架构
     HorizontalLayout {
+        width: 100%;
+        height: 100%;
+
         // ======================================================== 左侧导航栏
         Rectangle {
             width: 216px;
@@ -554,9 +558,12 @@ export component MainWindow inherits Window {
             Rectangle {
                 background: Theme.bg_window;
                 vertical-stretch: 1;
+                clip: true;
 
                 // ======================================== 页面 0：控制点
                 if root.page == 0 : VerticalLayout {
+                    width: 100%;
+                    height: 100%;
                     padding: 16px;
                     spacing: 12px;
 
@@ -598,6 +605,7 @@ export component MainWindow inherits Window {
                     }
 
                     ScrollView {
+                        vertical-stretch: 1;
                         VerticalLayout {
                             spacing: 10px;
                             padding-bottom: 12px;
@@ -620,6 +628,8 @@ export component MainWindow inherits Window {
 
                 // ======================================== 页面 1：曲线管理与配置
                 if root.page == 1 : VerticalLayout {
+                    width: 100%;
+                    height: 100%;
                     padding: 16px;
                     spacing: 12px;
 
@@ -730,37 +740,40 @@ export component MainWindow inherits Window {
                     }
 
                     // ---- 曲线切换 Tab 栏 ----
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
+                    ScrollView {
+                        height: 38px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
 
-                        for curve in root.curves : TabButton {
-                            text: curve.name + " · " + curve.mode + " (" + curve.output + ")";
-                            icon: curve.kind == "linear" ? @image-url("assets/icons/temp-hot-line.svg")
-                                : (curve.kind == "flat" ? @image-url("assets/icons/speed-up-line.svg")
-                                : (curve.kind == "sync" ? @image-url("assets/icons/restart-line.svg")
-                                : (curve.kind == "auto" ? @image-url("assets/icons/pulse-line.svg")
-                                : (curve.kind == "trigger" ? @image-url("assets/icons/rocket-line.svg")
-                                : (curve.kind == "mix" ? @image-url("assets/icons/equalizer-line.svg")
-                                : @image-url("assets/icons/line-chart-line.svg"))))));
-                            active: curve.name == root.curve_name;
-                            clicked => {
-                                root.curve_name = curve.name;
-                                root.curve_selected(curve.name);
-                                root.edit_kind = curve.kind;
-                                root.edit_source = curve.source;
-                                root.edit_min_temp = curve.min_temp;
-                                root.edit_max_temp = curve.max_temp;
-                                root.edit_min_speed = curve.min_speed;
-                                root.edit_max_speed = curve.max_speed;
-                                root.edit_flat_speed = curve.flat_speed;
-                                root.edit_sync_control = curve.sync_control;
-                                root.edit_sync_offset = curve.sync_offset;
-                                root.edit_sync_proportional = curve.sync_proportional;
-                                root.edit_auto_step = curve.auto_step;
-                                root.edit_auto_deadband = curve.auto_deadband;
-                                root.edit_mix_function = curve.mix_function;
-                                root.edit_mix_curves = curve.mix_curves;
+                            for curve in root.curves : TabButton {
+                                text: curve.name;
+                                icon: curve.kind == "linear" ? @image-url("assets/icons/temp-hot-line.svg")
+                                    : (curve.kind == "flat" ? @image-url("assets/icons/speed-up-line.svg")
+                                    : (curve.kind == "sync" ? @image-url("assets/icons/restart-line.svg")
+                                    : (curve.kind == "auto" ? @image-url("assets/icons/pulse-line.svg")
+                                    : (curve.kind == "trigger" ? @image-url("assets/icons/rocket-line.svg")
+                                    : (curve.kind == "mix" ? @image-url("assets/icons/equalizer-line.svg")
+                                    : @image-url("assets/icons/line-chart-line.svg"))))));
+                                active: curve.name == root.curve_name;
+                                clicked => {
+                                    root.curve_name = curve.name;
+                                    root.curve_selected(curve.name);
+                                    root.edit_kind = curve.kind;
+                                    root.edit_source = curve.source;
+                                    root.edit_min_temp = curve.min_temp;
+                                    root.edit_max_temp = curve.max_temp;
+                                    root.edit_min_speed = curve.min_speed;
+                                    root.edit_max_speed = curve.max_speed;
+                                    root.edit_flat_speed = curve.flat_speed;
+                                    root.edit_sync_control = curve.sync_control;
+                                    root.edit_sync_offset = curve.sync_offset;
+                                    root.edit_sync_proportional = curve.sync_proportional;
+                                    root.edit_auto_step = curve.auto_step;
+                                    root.edit_auto_deadband = curve.auto_deadband;
+                                    root.edit_mix_function = curve.mix_function;
+                                    root.edit_mix_curves = curve.mix_curves;
+                                }
                             }
                         }
                     }
@@ -779,18 +792,16 @@ export component MainWindow inherits Window {
                     }
 
                     // ---- 核心工作区：图形画布预览 + 专属参数交互面板 ----
-                    if root.curve_name != "" : VerticalLayout {
-                        spacing: 12px;
+                    if root.curve_name != "" : ScrollView {
                         vertical-stretch: 1;
 
-                        // 视觉画布预览（支持 Graph, Linear, Flat, Trigger, Auto 的真实曲线线型渲染）
-                        if root.edit_kind != "mix" && root.edit_kind != "sync" : Card {
-                            height: 240px;
-                            CurveEditor {
-                                x: 1px;
-                                y: 1px;
-                                width: parent.width - 2px;
-                                height: parent.height - 2px;
+                        VerticalLayout {
+                            spacing: 12px;
+                            padding-bottom: 16px;
+
+                            // 视觉画布预览（支持 Graph, Linear, Flat, Trigger, Auto 的真实曲线线型渲染）
+                            if root.edit_kind != "mix" && root.edit_kind != "sync" : CurveEditor {
+                                height: 230px;
                                 points: root.curve_points;
                                 curve_path: root.curve_path;
                                 input_position: root.curve_input;
@@ -805,15 +816,13 @@ export component MainWindow inherits Window {
                                 point_added(x, y) => { root.curve_point_added(x, y); }
                                 point_removed(i) => { root.curve_point_removed(i); }
                             }
-                        }
 
-                        // 各类曲线的专属参数配置卡片
-                        Card {
-                            vertical-stretch: 1;
+                            // 各类曲线的专属参数配置卡片
+                            Card {
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 14px;
 
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 14px;
 
                                 // ==================================== 1. 线性曲线 (Linear)
                                 if root.edit_kind == "linear" : VerticalLayout {
@@ -1251,15 +1260,17 @@ export component MainWindow inherits Window {
                                     Rectangle { horizontal-stretch: 1; }
 
                                     ScrollView {
+                                        height: 26px;
                                         HorizontalLayout {
                                             spacing: 6px;
                                             for point in root.curve_points : Rectangle {
+                                                width: chip_layout.preferred-width;
+                                                height: 22px;
                                                 background: Theme.bg_sunken;
                                                 border-color: Theme.border;
                                                 border-width: 1px;
                                                 border-radius: 4px;
-                                                height: 22px;
-                                                HorizontalLayout {
+                                                chip_layout := HorizontalLayout {
                                                     padding-left: 6px;
                                                     padding-right: 6px;
                                                     alignment: center;
@@ -1281,9 +1292,12 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+            }
 
                 // ======================================== 页面 2：传感器
                 if root.page == 2 : VerticalLayout {
+                    width: 100%;
+                    height: 100%;
                     padding: 16px;
                     spacing: 12px;
 
@@ -1326,20 +1340,24 @@ export component MainWindow inherits Window {
                     }
 
                     ScrollView {
+                        vertical-stretch: 1;
+
                         VerticalLayout {
                             spacing: 6px;
                             padding-bottom: 12px;
 
                             for sensor in root.sensors : Card {
-                                visible: (root.sensor_kind_filter == 0
+                                property <bool> is_match: (root.sensor_kind_filter == 0
                                     || (root.sensor_kind_filter == 1 && sensor.kind == "temperature")
                                     || (root.sensor_kind_filter == 2 && sensor.kind == "rpm")
                                     || (root.sensor_kind_filter == 3 && sensor.kind == "control"))
                                     && (root.sensor_search == "" || sensor.name == root.sensor_search || sensor.id == root.sensor_search);
 
-                                height: 44px;
+                                visible: is_match;
+                                height: is_match ? 44px : 0px;
+                                border-width: is_match ? 1px : 0px;
 
-                                HorizontalLayout {
+                                if is_match : HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 14px;
                                     spacing: 12px;
@@ -1407,168 +1425,173 @@ export component MainWindow inherits Window {
                 }
 
                 // ======================================== 页面 3：系统设置
-                if root.page == 3 : VerticalLayout {
-                    padding: 16px;
-                    spacing: 14px;
+                if root.page == 3 : ScrollView {
+                    width: 100%;
+                    height: 100%;
 
-                    Card {
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 10px;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 14px;
 
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: start;
-                                Image {
-                                    source: @image-url("assets/icons/shield-check-line.svg");
-                                    colorize: Theme.accent;
-                                    width: 18px;
-                                    height: 18px;
-                                    image-fit: contain;
-                                }
-                                Text {
-                                    text: "权限分离控制架构";
-                                    color: Theme.text;
-                                    font-size: 15px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            Text {
-                                text: root.connected
-                                    ? "当前已正常连接到常驻特权服务。硬件寄存器写入与风扇底层控制由此服务执行，本图形界面仅以普通非提权权限运行，退出窗口不影响风扇运转。"
-                                    : "特权服务未运行。UI 界面不直接碰硬件寄存器；需要启动服务才能读取转速并写入控制指令。日常使用建议通过开机自启常驻。";
-                                color: Theme.text_muted;
-                                font-size: Theme.font_small;
-                                wrap: word-wrap;
-                            }
-
-                            Rectangle { height: 1px; background: Theme.border; }
-
-                            HorizontalLayout {
-                                spacing: 16px;
-
-                                Metric {
-                                    label: "驱动后端";
-                                    value: root.backend != "" ? root.backend : "未加载";
-                                    unit: "";
-                                }
-                                Metric {
-                                    label: "引擎版本";
-                                    value: root.version != "" ? root.version : "0.1.0";
-                                    unit: "";
-                                }
-                                Metric {
-                                    label: "采样循环";
-                                    value: root.ticks + "";
-                                    unit: "ticks";
-                                }
-                                Metric {
-                                    label: "当前配置";
-                                    value: root.profile != "" ? root.profile : "默认";
-                                    unit: "";
-                                }
-
-                                Rectangle { horizontal-stretch: 1; }
-
-                                if !root.connected : PrimaryButton {
-                                    text: "启动临时引擎";
-                                    icon: @image-url("assets/icons/play-line.svg");
-                                    clicked => { root.connect_requested(); }
-                                }
-                            }
-                        }
-                    }
-
-                    Card {
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 12px;
-
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: start;
-                                Image {
-                                    source: @image-url("assets/icons/palette-line.svg");
-                                    colorize: Theme.accent;
-                                    width: 16px;
-                                    height: 16px;
-                                    image-fit: contain;
-                                }
-                                Text {
-                                    text: "外观与色彩主题";
-                                    color: Theme.text;
-                                    font-size: 14px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            HorizontalLayout {
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
                                 spacing: 10px;
 
-                                SecondaryButton {
-                                    text: "跟随系统";
-                                    icon: @image-url("assets/icons/computer-line.svg");
-                                    active: Theme.mode == ColorModePref.System;
-                                    clicked => { root.theme_changed(0); }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Image {
+                                        source: @image-url("assets/icons/shield-check-line.svg");
+                                        colorize: Theme.accent;
+                                        width: 18px;
+                                        height: 18px;
+                                        image-fit: contain;
+                                    }
+                                    Text {
+                                        text: "权限分离控制架构";
+                                        color: Theme.text;
+                                        font-size: 15px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
                                 }
-                                SecondaryButton {
-                                    text: "浅色模式";
-                                    icon: @image-url("assets/icons/sun-line.svg");
-                                    active: Theme.mode == ColorModePref.Light;
-                                    clicked => { root.theme_changed(1); }
+
+                                Text {
+                                    text: root.connected
+                                        ? "当前已正常连接到常驻特权服务。硬件寄存器写入与风扇底层控制由此服务执行，本图形界面仅以普通非提权权限运行，退出窗口不影响风扇运转。"
+                                        : "特权服务未运行。UI 界面不直接碰硬件寄存器；需要启动服务才能读取转速并写入控制指令。日常使用建议通过开机自启常驻。";
+                                    color: Theme.text_muted;
+                                    font-size: Theme.font_small;
+                                    wrap: word-wrap;
                                 }
-                                SecondaryButton {
-                                    text: "深色模式";
-                                    icon: @image-url("assets/icons/moon-line.svg");
-                                    active: Theme.mode == ColorModePref.Dark;
-                                    clicked => { root.theme_changed(2); }
+
+                                Rectangle { height: 1px; background: Theme.border; }
+
+                                HorizontalLayout {
+                                    spacing: 16px;
+
+                                    Metric {
+                                        label: "驱动后端";
+                                        value: root.backend != "" ? root.backend : "未加载";
+                                        unit: "";
+                                    }
+                                    Metric {
+                                        label: "引擎版本";
+                                        value: root.version != "" ? root.version : "0.1.0";
+                                        unit: "";
+                                    }
+                                    Metric {
+                                        label: "采样循环";
+                                        value: root.ticks + "";
+                                        unit: "ticks";
+                                    }
+                                    Metric {
+                                        label: "当前配置";
+                                        value: root.profile != "" ? root.profile : "默认";
+                                        unit: "";
+                                    }
+
+                                    Rectangle { horizontal-stretch: 1; }
+
+                                    if !root.connected : PrimaryButton {
+                                        text: "启动临时引擎";
+                                        icon: @image-url("assets/icons/play-line.svg");
+                                        clicked => { root.connect_requested(); }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    Card {
-                        VerticalLayout {
-                            padding: 16px;
-                            spacing: 8px;
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
 
-                            HorizontalLayout {
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Image {
+                                        source: @image-url("assets/icons/palette-line.svg");
+                                        colorize: Theme.accent;
+                                        width: 16px;
+                                        height: 16px;
+                                        image-fit: contain;
+                                    }
+                                    Text {
+                                        text: "外观与色彩主题";
+                                        color: Theme.text;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+
+                                    SecondaryButton {
+                                        text: "跟随系统";
+                                        icon: @image-url("assets/icons/computer-line.svg");
+                                        active: Theme.mode == ColorModePref.System;
+                                        clicked => { root.theme_changed(0); }
+                                    }
+                                    SecondaryButton {
+                                        text: "浅色模式";
+                                        icon: @image-url("assets/icons/sun-line.svg");
+                                        active: Theme.mode == ColorModePref.Light;
+                                        clicked => { root.theme_changed(1); }
+                                    }
+                                    SecondaryButton {
+                                        text: "深色模式";
+                                        icon: @image-url("assets/icons/moon-line.svg");
+                                        active: Theme.mode == ColorModePref.Dark;
+                                        clicked => { root.theme_changed(2); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
                                 spacing: 8px;
-                                alignment: start;
-                                Image {
-                                    source: @image-url("assets/icons/information-line.svg");
-                                    colorize: Theme.accent;
-                                    width: 16px;
-                                    height: 16px;
-                                    image-fit: contain;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Image {
+                                        source: @image-url("assets/icons/information-line.svg");
+                                        colorize: Theme.accent;
+                                        width: 16px;
+                                        height: 16px;
+                                        image-fit: contain;
+                                    }
+                                    Text {
+                                        text: "关于 limefan";
+                                        color: Theme.text;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Text {
+                                    text: "limefan 是一个开源的高性能 Windows 风扇调速工具。采用非提权 UI 配合常驻特权服务架构，支持 PawnIO 纯 Rust 驱动与 LibreHardwareMonitor 双后端。";
+                                    color: Theme.text_muted;
+                                    font-size: Theme.font_small;
+                                    wrap: word-wrap;
                                 }
                                 Text {
-                                    text: "关于 limefan";
-                                    color: Theme.text;
-                                    font-size: 14px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
+                                    text: "开源许可：GNU GPL v3.0 或更新版本 · 界面风格灵感源自 limedl";
+                                    color: Theme.text_faint;
+                                    font-size: Theme.font_badge;
                                 }
                             }
-
-                            Text {
-                                text: "limefan 是一个开源的高性能 Windows 风扇调速工具。采用非提权 UI 配合常驻特权服务架构，支持 PawnIO 纯 Rust 驱动与 LibreHardwareMonitor 双后端。";
-                                color: Theme.text_muted;
-                                font-size: Theme.font_small;
-                                wrap: word-wrap;
-                            }
-                            Text {
-                                text: "开源许可：GNU GPL v3.0 或更新版本 · 界面风格灵感源自 limedl";
-                                color: Theme.text_faint;
-                                font-size: Theme.font_badge;
-                            }
                         }
-                    }
 
-                    Rectangle { vertical-stretch: 1; }
+                        Rectangle { vertical-stretch: 1; }
+                    }
                 }
             }
 
@@ -1643,8 +1666,8 @@ export component MainWindow inherits Window {
         Card {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 480px;
-            height: 520px;
+            width: min(480px, parent.width - 32px);
+            height: min(530px, parent.height - 32px);
             background: Theme.bg_surface;
             border-color: Theme.border;
 
@@ -1706,10 +1729,12 @@ export component MainWindow inherits Window {
                 // 曲线类型单选列表
                 VerticalLayout {
                     spacing: 6px;
+                    vertical-stretch: 1;
                     Text { text: "选择曲线类型 (FanControl 对标)"; color: Theme.text_muted; font-size: Theme.font_small; font-weight: 600; }
 
                     ScrollView {
-                        height: 220px;
+                        vertical-stretch: 1;
+                        min-height: 120px;
                         VerticalLayout {
                             spacing: 6px;
                             padding-right: 6px;
@@ -1721,7 +1746,7 @@ export component MainWindow inherits Window {
                                 border-width: 1px;
                                 border-radius: 6px;
                                 height: 44px;
-                                TouchArea { clicked => { root.new_curve_kind = "linear"; } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "linear"; } }
                                 HorizontalLayout {
                                     padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
                                     Image { source: @image-url("assets/icons/temp-hot-line.svg"); colorize: root.new_curve_kind == "linear" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
@@ -1740,7 +1765,7 @@ export component MainWindow inherits Window {
                                 border-width: 1px;
                                 border-radius: 6px;
                                 height: 44px;
-                                TouchArea { clicked => { root.new_curve_kind = "graph"; } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "graph"; } }
                                 HorizontalLayout {
                                     padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
                                     Image { source: @image-url("assets/icons/line-chart-line.svg"); colorize: root.new_curve_kind == "graph" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
@@ -1759,7 +1784,7 @@ export component MainWindow inherits Window {
                                 border-width: 1px;
                                 border-radius: 6px;
                                 height: 44px;
-                                TouchArea { clicked => { root.new_curve_kind = "flat"; } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "flat"; } }
                                 HorizontalLayout {
                                     padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
                                     Image { source: @image-url("assets/icons/speed-up-line.svg"); colorize: root.new_curve_kind == "flat" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
@@ -1778,7 +1803,7 @@ export component MainWindow inherits Window {
                                 border-width: 1px;
                                 border-radius: 6px;
                                 height: 44px;
-                                TouchArea { clicked => { root.new_curve_kind = "sync"; } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "sync"; } }
                                 HorizontalLayout {
                                     padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
                                     Image { source: @image-url("assets/icons/restart-line.svg"); colorize: root.new_curve_kind == "sync" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
@@ -1797,7 +1822,7 @@ export component MainWindow inherits Window {
                                 border-width: 1px;
                                 border-radius: 6px;
                                 height: 44px;
-                                TouchArea { clicked => { root.new_curve_kind = "auto"; } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "auto"; } }
                                 HorizontalLayout {
                                     padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
                                     Image { source: @image-url("assets/icons/pulse-line.svg"); colorize: root.new_curve_kind == "auto" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
@@ -1816,7 +1841,7 @@ export component MainWindow inherits Window {
                                 border-width: 1px;
                                 border-radius: 6px;
                                 height: 44px;
-                                TouchArea { clicked => { root.new_curve_kind = "trigger"; } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "trigger"; } }
                                 HorizontalLayout {
                                     padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
                                     Image { source: @image-url("assets/icons/rocket-line.svg"); colorize: root.new_curve_kind == "trigger" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
@@ -1835,7 +1860,7 @@ export component MainWindow inherits Window {
                                 border-width: 1px;
                                 border-radius: 6px;
                                 height: 44px;
-                                TouchArea { clicked => { root.new_curve_kind = "mix"; } }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "mix"; } }
                                 HorizontalLayout {
                                     padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
                                     Image { source: @image-url("assets/icons/equalizer-line.svg"); colorize: root.new_curve_kind == "mix" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }

@@ -161,8 +161,18 @@ export component CurveEditor inherits Rectangle {
         border-width: 2px;
     }
 
+    // 空白处点击添加控制点（放在手柄下方，手柄浮于上方优先响应拖拽与删除）
+    blank_ta := TouchArea {
+        clicked => {
+            root.point_added(
+                clamp(self.mouse-x / root.width, 0.0, 1.0),
+                clamp(1.0 - self.mouse-y / root.height, 0.0, 1.0),
+            );
+        }
+    }
+
     // ------------------------------------------------------------ 可拖动手柄
-    for point[i] in root.points : Rectangle {
+    for point[i] in root.points : handle_rect := Rectangle {
         x: point.x * parent.width - 7px;
         y: (1.0 - point.y) * parent.height - 7px;
         width: 14px;
@@ -178,8 +188,8 @@ export component CurveEditor inherits Rectangle {
             moved => {
                 root.point_moved(
                     i,
-                    clamp(self.mouse-x / root.width, 0.0, 1.0),
-                    clamp(1.0 - self.mouse-y / root.height, 0.0, 1.0),
+                    clamp((handle_rect.x + self.mouse-x) / root.width, 0.0, 1.0),
+                    clamp(1.0 - (handle_rect.y + self.mouse-y) / root.height, 0.0, 1.0),
                 );
             }
             pointer-event(event) => {
@@ -189,14 +199,5 @@ export component CurveEditor inherits Rectangle {
             }
         }
     }
-
-    // 空白处点击添加控制点
-    blank_ta := TouchArea {
-        clicked => {
-            root.point_added(
-                clamp(self.mouse-x / root.width, 0.0, 1.0),
-                clamp(1.0 - self.mouse-y / root.height, 0.0, 1.0),
-            );
-        }
-    }
 }
+
