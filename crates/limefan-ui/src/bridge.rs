@@ -49,6 +49,18 @@ pub enum UiCommand {
         name: String,
         points: Vec<limefan_core::CurvePoint>,
     },
+    /// 保存/更新一条完整曲线定义。
+    SaveCurveEntry {
+        entry: limefan_config::CurveEntry,
+    },
+    /// 新增一条曲线。
+    CreateCurve {
+        entry: limefan_config::CurveEntry,
+    },
+    /// 删除一条曲线。
+    DeleteCurve {
+        name: String,
+    },
     StartCalibration {
         control: String,
         fast: bool,
@@ -189,11 +201,36 @@ fn apply(
         UiCommand::Refresh => Ok(()),
         UiCommand::SaveCurve { name, points } => {
             // 曲线改的是**配置**：先在本地那份副本上改，再整份推回引擎。
-            // 这样"改曲线"与 CLI 的 `profile use` 走的是同一条路（`ApplyConfig`），
-            // 不会出现两套语义。
             if !crate::view_model::set_graph_points(config, name, points.clone()) {
                 return Ok(()); // 不是图形曲线：界面上那个按钮本来就该是灰的
             }
+            let toml = limefan_config::to_toml_string(config).unwrap_or_default();
+            client.apply_config(&toml)?;
+            *dirty = true;
+            Ok(())
+        }
+        UiCommand::SaveCurveEntry { entry } => {
+            if let Some(existing) = config.curves.iter_mut().find(|c| c.name == entry.name) {
+                *existing = entry.clone();
+            } else {
+                config.curves.push(entry.clone());
+            }
+            let toml = limefan_config::to_toml_string(config).unwrap_or_default();
+            client.apply_config(&toml)?;
+            *dirty = true;
+            Ok(())
+        }
+        UiCommand::CreateCurve { entry } => {
+            if !config.curves.iter().any(|c| c.name == entry.name) {
+                config.curves.push(entry.clone());
+                let toml = limefan_config::to_toml_string(config).unwrap_or_default();
+                client.apply_config(&toml)?;
+                *dirty = true;
+            }
+            Ok(())
+        }
+        UiCommand::DeleteCurve { name } => {
+            config.curves.retain(|c| c.name != *name);
             let toml = limefan_config::to_toml_string(config).unwrap_or_default();
             client.apply_config(&toml)?;
             *dirty = true;
@@ -355,5 +392,63 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.curves.len(), before, "不该凭空多出一条曲线");
+    }
+
+    #[test]
+    fn create_and_delete_curve_lifecycle() {
+        let mut harness = Harness::start("ui-curve-create-del");
+        let mut config = limefan_config::LimefanConfig::empty();
+        let mut dirty = true;
+        let _ = sample(&mut harness.client, &mut config, &mut dirty).unwrap();
+
+        let initial_count = config.curves.len();
+        let entry = crate::view_model::create_default_curve("MyLinearFan", "linear", "CPU").unwrap();
+
+        // 1) 创建曲线
+        apply(&mut harness.client, &UiCommand::CreateCurve { entry: entry.clone() }, &mut config, &mut dirty)
+            .unwrap();
+        assert!(dirty, "创建后应标脏");
+        assert_eq!(config.curves.len(), initial_count + 1);
+
+        {
+            let engine = harness.engine.lock().unwrap();
+            let engine_config = engine.config();
+            assert!(engine_config.curves.iter().any(|c| c.name == "MyLinearFan"));
+        }
+
+        // 2) 保存修改现有曲线
+        let mut updated = entry.clone();
+        if let limefan_core::CurveConfig::Linear(ref mut l) = updated.config {
+            l.max_speed = 95.0;
+        }
+        apply(&mut harness.client, &UiCommand::SaveCurveEntry { entry: updated }, &mut config, &mut dirty)
+            .unwrap();
+
+        {
+            let engine = harness.engine.lock().unwrap();
+            let engine_config = engine.config();
+            let curve = engine_config.curves.iter().find(|c| c.name == "MyLinearFan").unwrap();
+            if let limefan_core::CurveConfig::Linear(l) = &curve.config {
+                assert_eq!(l.max_speed, 95.0);
+            } else {
+                panic!("应为 Linear 曲线");
+            }
+        }
+
+        // 3) 删除曲线
+        apply(
+            &mut harness.client,
+            &UiCommand::DeleteCurve { name: "MyLinearFan".into() },
+            &mut config,
+            &mut dirty,
+        )
+        .unwrap();
+
+        assert_eq!(config.curves.len(), initial_count);
+        {
+            let engine = harness.engine.lock().unwrap();
+            let engine_config = engine.config();
+            assert!(!engine_config.curves.iter().any(|c| c.name == "MyLinearFan"));
+        }
     }
 }

@@ -178,14 +178,149 @@ pub fn curve_rows(config: &LimefanConfig, snapshot: &Snapshot) -> Vec<CurveRow> 
                 .copied()
                 .flatten()
                 .map_or("—".to_string(), |value| format!("{value:.0}%"));
-            CurveRow {
+            let kind = curve.config.kind();
+            let mode = curve_mode_label(&curve.config);
+            let source = curve_source_label(&curve.config);
+            let mut row = CurveRow {
                 name: curve.name.clone().into(),
-                mode: curve_mode_label(&curve.config).into(),
-                source: curve_source_label(&curve.config).into(),
+                mode: mode.into(),
+                kind: kind.into(),
+                source: source.into(),
                 output: output.into(),
+                min_temp: 35.0,
+                max_temp: 75.0,
+                min_speed: 30.0,
+                max_speed: 80.0,
+                flat_speed: 50.0,
+                sync_control: "".into(),
+                sync_offset: 0.0,
+                sync_proportional: false,
+                auto_step: 2.0,
+                auto_deadband: 3.0,
+                mix_function: "max".into(),
+                mix_curves: "".into(),
+            };
+            match &curve.config {
+                limefan_core::CurveConfig::Linear(l) => {
+                    row.min_temp = l.min_temp;
+                    row.max_temp = l.max_temp;
+                    row.min_speed = l.min_speed;
+                    row.max_speed = l.max_speed;
+                }
+                limefan_core::CurveConfig::Flat(f) => {
+                    row.flat_speed = f.percent;
+                }
+                limefan_core::CurveConfig::Sync(s) => {
+                    row.sync_control = s.control.clone().into();
+                    row.sync_offset = s.offset;
+                    row.sync_proportional = s.proportional;
+                }
+                limefan_core::CurveConfig::Auto(a) => {
+                    row.min_temp = a.idle_temp;
+                    row.max_temp = a.load_temp;
+                    row.min_speed = a.min_speed;
+                    row.max_speed = a.max_speed;
+                    row.auto_step = a.step;
+                    row.auto_deadband = a.deadband;
+                }
+                limefan_core::CurveConfig::Trigger(t) => {
+                    row.min_temp = t.idle_temp;
+                    row.max_temp = t.load_temp;
+                    row.min_speed = t.idle_speed;
+                    row.max_speed = t.load_speed;
+                }
+                limefan_core::CurveConfig::Mix(m) => {
+                    row.mix_function = m.function.label().into();
+                    row.mix_curves = m.curves.join(", ").into();
+                }
+                limefan_core::CurveConfig::Graph(_) => {}
             }
+            row
         })
         .collect()
+}
+
+/// 为各类曲线计算预览点集（支持图形、线性、定速、触发、自动）。
+#[must_use]
+pub fn curve_visual_points(config: &LimefanConfig, name: &str) -> Option<Vec<limefan_core::CurvePoint>> {
+    let curve = config.curves.iter().find(|curve| curve.name == name)?;
+    match &curve.config {
+        limefan_core::CurveConfig::Graph(graph) => Some(graph.points.clone()),
+        limefan_core::CurveConfig::Linear(linear) => Some(vec![
+            limefan_core::CurvePoint::new(20.0, linear.min_speed),
+            limefan_core::CurvePoint::new(linear.min_temp.clamp(20.0, 100.0), linear.min_speed),
+            limefan_core::CurvePoint::new(linear.max_temp.clamp(20.0, 100.0), linear.max_speed),
+            limefan_core::CurvePoint::new(100.0, linear.max_speed),
+        ]),
+        limefan_core::CurveConfig::Flat(flat) => Some(vec![
+            limefan_core::CurvePoint::new(20.0, flat.percent),
+            limefan_core::CurvePoint::new(100.0, flat.percent),
+        ]),
+        limefan_core::CurveConfig::Trigger(trigger) => Some(vec![
+            limefan_core::CurvePoint::new(20.0, trigger.idle_speed),
+            limefan_core::CurvePoint::new(trigger.load_temp.clamp(20.0, 100.0), trigger.idle_speed),
+            limefan_core::CurvePoint::new(trigger.load_temp.clamp(20.0, 100.0), trigger.load_speed),
+            limefan_core::CurvePoint::new(100.0, trigger.load_speed),
+        ]),
+        limefan_core::CurveConfig::Auto(auto) => Some(vec![
+            limefan_core::CurvePoint::new(20.0, auto.min_speed),
+            limefan_core::CurvePoint::new(auto.idle_temp.clamp(20.0, 100.0), auto.min_speed),
+            limefan_core::CurvePoint::new(auto.load_temp.clamp(20.0, 100.0), auto.max_speed),
+            limefan_core::CurvePoint::new(100.0, auto.max_speed),
+        ]),
+        _ => None,
+    }
+}
+
+/// 创建带有默认参数的指定类型曲线。
+#[must_use]
+pub fn create_default_curve(name: &str, kind: &str, source: &str) -> Option<limefan_config::CurveEntry> {
+    use limefan_core::*;
+    let source_id = source.to_string();
+    let config = match kind {
+        "linear" => CurveConfig::Linear(LinearConfig {
+            min_temp: 35.0,
+            max_temp: 75.0,
+            min_speed: 30.0,
+            max_speed: 85.0,
+            temperature_source: source_id,
+            hysteresis: HysteresisConfig::default(),
+        }),
+        "graph" => CurveConfig::Graph(GraphConfig {
+            points: vec![
+                CurvePoint::new(30.0, 20.0),
+                CurvePoint::new(50.0, 40.0),
+                CurvePoint::new(70.0, 70.0),
+                CurvePoint::new(85.0, 100.0),
+            ],
+            temperature_source: source_id,
+            hysteresis: HysteresisConfig::default(),
+        }),
+        "flat" => CurveConfig::Flat(FlatConfig { percent: 50.0 }),
+        "sync" => CurveConfig::Sync(SyncConfig { control: source_id, offset: 0.0, proportional: false }),
+        "auto" => CurveConfig::Auto(AutoConfig {
+            idle_temp: 40.0,
+            load_temp: 70.0,
+            min_speed: 30.0,
+            max_speed: 100.0,
+            step: 2.0,
+            deadband: 3.0,
+            response_ticks: 2,
+            temperature_source: source_id,
+        }),
+        "trigger" => CurveConfig::Trigger(TriggerConfig {
+            idle_temp: 45.0,
+            load_temp: 65.0,
+            idle_speed: 30.0,
+            load_speed: 80.0,
+            temperature_source: source_id,
+            response_up_ticks: 1,
+            response_down_ticks: 1,
+        }),
+        "mix" => CurveConfig::Mix(MixConfig { function: MixFunction::Max, curves: vec![] }),
+        _ => return None,
+    };
+    Some(limefan_config::CurveEntry::new(name, config))
 }
 
 /// 曲线类型的中文名。
@@ -609,5 +744,36 @@ mod tests {
         assert!(graph_points(&config, "System").is_none(), "System 是线性曲线，没有点");
         assert!(!set_graph_points(&mut config, "System", vec![]));
         assert!(!set_graph_points(&mut config, "没有这条", vec![]));
+    }
+
+    #[test]
+    fn create_default_curve_supports_all_types() {
+        for kind in ["linear", "graph", "flat", "sync", "auto", "trigger", "mix"] {
+            let entry = create_default_curve("test_curve", kind, "temp_src");
+            assert!(entry.is_some(), "failed for kind: {kind}");
+            let entry = entry.unwrap();
+            assert_eq!(entry.name, "test_curve");
+            assert_eq!(entry.config.kind(), kind);
+        }
+        assert!(create_default_curve("bad", "unknown_type", "").is_none());
+    }
+
+    #[test]
+    fn curve_visual_points_generates_points_for_multiple_types() {
+        let mut config = LimefanConfig::empty();
+        config.curves.push(create_default_curve("linear1", "linear", "temp").unwrap());
+        config.curves.push(create_default_curve("flat1", "flat", "temp").unwrap());
+        config.curves.push(create_default_curve("auto1", "auto", "temp").unwrap());
+        config.curves.push(create_default_curve("trigger1", "trigger", "temp").unwrap());
+        config.curves.push(create_default_curve("graph1", "graph", "temp").unwrap());
+        config.curves.push(create_default_curve("sync1", "sync", "fan").unwrap());
+
+        assert!(curve_visual_points(&config, "linear1").is_some());
+        assert!(curve_visual_points(&config, "flat1").is_some());
+        assert!(curve_visual_points(&config, "auto1").is_some());
+        assert!(curve_visual_points(&config, "trigger1").is_some());
+        assert!(curve_visual_points(&config, "graph1").is_some());
+        // sync 没有温度图预览点
+        assert!(curve_visual_points(&config, "sync1").is_none());
     }
 }

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 界面用的数据结构。全部由 Rust 填充（`view_model.rs`），`.slint` 只读。
-//
-// 刻意**不**把引擎的 Snapshot 直接塞进来：界面要的是"显示成什么样"
-// （格式化过的字符串、颜色、该不该禁用），而不是原始数据。转换在 Rust 里做，
-// 于是格式化与判断逻辑都能单测。
 
 /// 一个控制点在界面上的样子。
 export struct ControlRow {
@@ -43,15 +39,34 @@ export struct SensorRow {
     used: bool,
 }
 
-/// 一条曲线。
+/// 一条曲线（支持全部 7 种 FanControl 内置曲线类型及其参数）。
 export struct CurveRow {
     name: string,
-    /// 曲线类型（graph / linear / mix / sync / trigger / auto / custom）。
+    /// 曲线类型的中文名（"图形" / "线性" / "定速" / "同步" / "自动" / "触发" / "组合"）。
     mode: string,
-    /// 输入传感器（"CPU (Tctl/Tdie)" 或"（多条曲线）"）。
+    /// 曲线类型的标识符（"graph" / "linear" / "flat" / "sync" / "auto" / "trigger" / "mix"）。
+    kind: string,
+    /// 输入传感器描述。
     source: string,
-    /// 当前输出（"42%"）。
+    /// 当前运算输出（"42%"）。
     output: string,
+    // Linear / Trigger / Auto 参数
+    min_temp: float,
+    max_temp: float,
+    min_speed: float,
+    max_speed: float,
+    // Flat 定速参数
+    flat_speed: float,
+    // Sync 同步参数
+    sync_control: string,
+    sync_offset: float,
+    sync_proportional: bool,
+    // Auto 自动参数
+    auto_step: float,
+    auto_deadband: float,
+    // Mix 组合参数
+    mix_function: string,
+    mix_curves: string,
 }
 
 /// 后端提示（`status.warnings`）。

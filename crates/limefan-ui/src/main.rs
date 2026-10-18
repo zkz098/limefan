@@ -135,6 +135,119 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let bridge = bridge.clone();
+        window.on_curve_created(move |name, kind, source| {
+            if let Some(entry) = view_model::create_default_curve(&name, &kind, &source) {
+                bridge.send(UiCommand::CreateCurve { entry });
+            }
+        });
+    }
+    {
+        let bridge = bridge.clone();
+        window.on_curve_deleted(move |name| {
+            bridge.send(UiCommand::DeleteCurve { name: name.to_string() });
+        });
+    }
+    {
+        let bridge = bridge.clone();
+        window.on_curve_saved_linear(move |name, source, min_temp, max_temp, min_speed, max_speed| {
+            let entry = limefan_config::CurveEntry::new(
+                name.to_string(),
+                limefan_core::CurveConfig::Linear(limefan_core::LinearConfig {
+                    min_temp,
+                    max_temp,
+                    min_speed,
+                    max_speed,
+                    temperature_source: source.to_string(),
+                    hysteresis: limefan_core::HysteresisConfig::default(),
+                }),
+            );
+            bridge.send(UiCommand::SaveCurveEntry { entry });
+        });
+    }
+    {
+        let bridge = bridge.clone();
+        window.on_curve_saved_flat(move |name, percent| {
+            let entry = limefan_config::CurveEntry::new(
+                name.to_string(),
+                limefan_core::CurveConfig::Flat(limefan_core::FlatConfig { percent }),
+            );
+            bridge.send(UiCommand::SaveCurveEntry { entry });
+        });
+    }
+    {
+        let bridge = bridge.clone();
+        window.on_curve_saved_sync(move |name, control, offset, proportional| {
+            let entry = limefan_config::CurveEntry::new(
+                name.to_string(),
+                limefan_core::CurveConfig::Sync(limefan_core::SyncConfig {
+                    control: control.to_string(),
+                    offset,
+                    proportional,
+                }),
+            );
+            bridge.send(UiCommand::SaveCurveEntry { entry });
+        });
+    }
+    {
+        let bridge = bridge.clone();
+        window.on_curve_saved_auto(
+            move |name, source, idle_temp, load_temp, min_speed, max_speed, step, deadband| {
+                let entry = limefan_config::CurveEntry::new(
+                    name.to_string(),
+                    limefan_core::CurveConfig::Auto(limefan_core::AutoConfig {
+                        idle_temp,
+                        load_temp,
+                        min_speed,
+                        max_speed,
+                        step,
+                        deadband,
+                        response_ticks: 2,
+                        temperature_source: source.to_string(),
+                    }),
+                );
+                bridge.send(UiCommand::SaveCurveEntry { entry });
+            },
+        );
+    }
+    {
+        let bridge = bridge.clone();
+        window.on_curve_saved_trigger(move |name, source, idle_temp, load_temp, idle_speed, load_speed| {
+            let entry = limefan_config::CurveEntry::new(
+                name.to_string(),
+                limefan_core::CurveConfig::Trigger(limefan_core::TriggerConfig {
+                    idle_temp,
+                    load_temp,
+                    idle_speed,
+                    load_speed,
+                    temperature_source: source.to_string(),
+                    response_up_ticks: 1,
+                    response_down_ticks: 1,
+                }),
+            );
+            bridge.send(UiCommand::SaveCurveEntry { entry });
+        });
+    }
+    {
+        let bridge = bridge.clone();
+        window.on_curve_saved_mix(move |name, function, curves_str| {
+            let func = match function.as_str() {
+                "min" => limefan_core::MixFunction::Min,
+                "average" => limefan_core::MixFunction::Average,
+                "sum" => limefan_core::MixFunction::Sum,
+                "subtract" => limefan_core::MixFunction::Subtract,
+                _ => limefan_core::MixFunction::Max,
+            };
+            let curves: Vec<String> =
+                curves_str.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let entry = limefan_config::CurveEntry::new(
+                name.to_string(),
+                limefan_core::CurveConfig::Mix(limefan_core::MixConfig { function: func, curves }),
+            );
+            bridge.send(UiCommand::SaveCurveEntry { entry });
+        });
+    }
+    {
+        let bridge = bridge.clone();
         window.on_calibration_requested(move |id, fast| {
             bridge.send(UiCommand::StartCalibration { control: id.to_string(), fast });
         });
@@ -218,20 +331,18 @@ impl Editing {
             self.points.clear();
             return;
         }
-        let Some(points) = view_model::graph_points(&self.config, &name) else {
-            // 不是图形曲线：编辑器显示不了它，但要让用户知道选了哪条
-            self.curve = name;
+        if let Some(points) = view_model::curve_visual_points(&self.config, &name) {
+            self.range = view_model::editor_range(&points);
+            self.points = points
+                .iter()
+                .map(|point| {
+                    limefan_ui::curve_path::from_real(point.temp, point.speed, self.range.0, self.range.1)
+                })
+                .collect();
+        } else {
+            self.range = (20.0, 100.0);
             self.points.clear();
-            self.dirty = false;
-            return;
-        };
-        self.range = view_model::editor_range(&points);
-        self.points = points
-            .iter()
-            .map(|point| {
-                limefan_ui::curve_path::from_real(point.temp, point.speed, self.range.0, self.range.1)
-            })
-            .collect();
+        }
         self.curve = name;
         self.dirty = false;
     }
@@ -301,14 +412,7 @@ fn apply_update(window: &MainWindow, update: &limefan_ui::bridge::Update, editin
     // ---- 曲线编辑器 ----
     editing.config = update.config.clone();
     if editing.curve.is_empty() {
-        // 第一次拿到配置时自动选第一条图形曲线
-        if let Some(first) = update
-            .config
-            .curves
-            .iter()
-            .find(|curve| matches!(curve.config, limefan_core::CurveConfig::Graph(_)))
-            .map(|curve| curve.name.clone())
-        {
+        if let Some(first) = update.config.curves.first().map(|curve| curve.name.clone()) {
             editing.select(first);
         }
     } else if !editing.dirty {
@@ -326,8 +430,15 @@ fn apply_update(window: &MainWindow, update: &limefan_ui::bridge::Update, editin
 
     // 工作点：曲线输入取"这条曲线读的那个温度"，输出取引擎算出来的曲线值
     if let Some(curve) = update.config.curves.iter().find(|curve| curve.name == editing.curve) {
-        let source = view_model::curve_source_label(&curve.config);
-        let temp = update.snapshot.temps.get(&source).copied().flatten();
+        let source = match &curve.config {
+            limefan_core::CurveConfig::Graph(g) => g.temperature_source.clone(),
+            limefan_core::CurveConfig::Linear(l) => l.temperature_source.clone(),
+            limefan_core::CurveConfig::Auto(a) => a.temperature_source.clone(),
+            limefan_core::CurveConfig::Trigger(t) => t.temperature_source.clone(),
+            _ => String::new(),
+        };
+        let temp =
+            if !source.is_empty() { update.snapshot.temps.get(&source).copied().flatten() } else { None };
         let output = update.snapshot.curves.get(&editing.curve).copied().flatten();
         match temp {
             Some(temp) if temp.is_finite() => {
