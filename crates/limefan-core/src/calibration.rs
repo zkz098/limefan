@@ -261,6 +261,9 @@ impl Calibration {
     /// 有不同的穿越方式，不会卡在中间来回跳。
     #[must_use]
     pub fn avoided_percent(&self, target: f32, previous: Option<f32>) -> f32 {
+        if !target.is_finite() {
+            return 0.0;
+        }
         let clamped = target.clamp(0.0, 100.0);
         if self.avoid_regions.is_empty() {
             return clamped;

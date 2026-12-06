@@ -1,0 +1,38 @@
+[package]
+name = "limefan-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1.0"
+limefan-ipc = { path = "../crates/limefan-ipc" }
+limefan-ctl = { path = "../crates/limefan-ctl" }
+limefan-config = { path = "../crates/limefan-config" }
+
+[[bin]]
+name = "fuzz_ipc_frame"
+path = "fuzz_targets/fuzz_ipc_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ctl_protocol"
+path = "fuzz_targets/fuzz_ctl_protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_config_toml"
+path = "fuzz_targets/fuzz_config_toml.rs"
+test = false
+doc = false
+bench = false

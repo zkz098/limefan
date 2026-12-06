@@ -2550,6 +2550,7 @@ name = "limefan-config"
 version = "0.1.0"
 dependencies = [
  "limefan-core",
+ "proptest",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
@@ -2597,6 +2598,7 @@ name = "limefan-ipc"
 version = "0.1.0"
 dependencies = [
  "interprocess",
+ "proptest",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
