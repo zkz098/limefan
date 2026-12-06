@@ -252,97 +252,112 @@ impl EngineHandler {
 impl CtlHandler for EngineHandler {
     fn handle(&mut self, request: CtlRequest) -> CtlOutcome {
         let response = match request {
-            CtlRequest::Hello { protocol, .. } => {
-                if protocol != CTL_PROTOCOL_VERSION {
-                    return CtlOutcome::reply(CtlResponse::failure(
-                        CtlErrorKind::InvalidRequest,
-                        format!("协议版本不匹配：客户端是 v{protocol}，本程序需要 v{CTL_PROTOCOL_VERSION}"),
-                    ));
-                }
-                // 握手顺带把状态带回去：客户端一连上就知道引擎版本、后端、
-                // 后端提示，不需要再发一次 `Status`。
-                let mut response = self.status();
-                response.protocol = Some(CTL_PROTOCOL_VERSION);
-                response
-            }
+            CtlRequest::Hello { protocol, .. } => self.handle_hello(protocol),
             CtlRequest::Status => self.status(),
             CtlRequest::Snapshot => self.snapshot(),
             CtlRequest::TakeCalibrationResult => self.take_calibration_result(),
             CtlRequest::Profiles => self.profiles(),
-            CtlRequest::Config => match limefan_config::to_toml_string(&self.lock().config()) {
-                Ok(toml) => CtlResponse::succeed().with(|response| response.config = Some(toml)),
-                Err(error) => CtlResponse::failure(CtlErrorKind::Internal, error.to_string()),
-            },
-            CtlRequest::ApplyConfig { toml } => match limefan_config::parse(&toml) {
-                Ok(config) => {
-                    let mut engine = self.lock();
-                    match engine.apply_config(config) {
-                        Ok(issues) => CtlResponse::succeed().with(|response| response.warnings = issues),
-                        Err(error) => CtlResponse::failure(CtlErrorKind::Engine, error.to_string()),
-                    }
-                }
-                Err(error) => {
-                    CtlResponse::failure(CtlErrorKind::InvalidRequest, format!("配置解析失败：{error}"))
-                }
-            },
+            CtlRequest::Config => self.handle_get_config(),
+            CtlRequest::ApplyConfig { toml } => self.handle_apply_config(&toml),
             CtlRequest::LoadProfile { name } => self.load_profile(&name),
             CtlRequest::SaveProfile { name, toml } => self.save_profile(&name, &toml),
             CtlRequest::AssignCurve { control, curve } => self.assign_curve(&control, curve),
-            CtlRequest::SetEnabled { control, enabled } => {
-                if self.lock().set_enabled(&control, enabled) {
-                    CtlResponse::succeed()
-                } else {
-                    CtlResponse::failure(CtlErrorKind::UnknownControl, format!("没有这个控制点：{control}"))
-                }
-            }
-            CtlRequest::SetManual { control, percent } => {
-                if !(0.0..=100.0).contains(&percent) || !percent.is_finite() {
-                    return CtlOutcome::reply(CtlResponse::failure(
-                        CtlErrorKind::InvalidRequest,
-                        format!("占空比必须落在 0..=100，收到 {percent}"),
-                    ));
-                }
-                if self.lock().set_manual(&control, percent) {
-                    CtlResponse::succeed()
-                } else {
-                    CtlResponse::failure(CtlErrorKind::UnknownControl, format!("没有这个控制点：{control}"))
-                }
-            }
-            CtlRequest::SetForceApply { control, force } => {
-                if self.lock().set_force_apply(&control, force) {
-                    CtlResponse::succeed()
-                } else {
-                    CtlResponse::failure(CtlErrorKind::UnknownControl, format!("没有这个控制点：{control}"))
-                }
-            }
+            CtlRequest::SetEnabled { control, enabled } => self.handle_set_enabled(&control, enabled),
+            CtlRequest::SetManual { control, percent } => self.handle_set_manual(&control, percent),
+            CtlRequest::SetForceApply { control, force } => self.handle_set_force_apply(&control, force),
             CtlRequest::StartCalibration { control, fast } => self.start_calibration(&control, fast),
-            CtlRequest::CancelCalibration => {
-                if self.lock().cancel_calibration() {
-                    CtlResponse::succeed()
-                } else {
-                    CtlResponse::failure(CtlErrorKind::Calibration, "当前没有正在进行的校准")
-                }
-            }
+            CtlRequest::CancelCalibration => self.handle_cancel_calibration(),
             CtlRequest::RestoreAll => {
                 self.lock().restore_all();
                 CtlResponse::succeed()
             }
-            CtlRequest::RestoreControl { control } => {
-                let mut engine = self.lock();
-                if engine.restore_control(&control) {
-                    CtlResponse::succeed()
-                } else {
-                    CtlResponse::failure(CtlErrorKind::UnknownControl, format!("没有这个控制点：{control}"))
-                }
-            }
+            CtlRequest::RestoreControl { control } => self.handle_restore_control(&control),
             CtlRequest::Shutdown => {
                 self.shutdown = true;
-                // 宿主也看得见（它可能在等这个）。
                 self.shutdown_flag.store(true, Ordering::Relaxed);
                 CtlResponse::succeed()
             }
         };
         CtlOutcome::reply(response)
+    }
+}
+
+impl EngineHandler {
+    fn handle_hello(&self, protocol: u32) -> CtlResponse {
+        if protocol != CTL_PROTOCOL_VERSION {
+            return CtlResponse::failure(
+                CtlErrorKind::InvalidRequest,
+                format!("协议版本不匹配：客户端是 v{protocol}，本程序需要 v{CTL_PROTOCOL_VERSION}"),
+            );
+        }
+        let mut response = self.status();
+        response.protocol = Some(CTL_PROTOCOL_VERSION);
+        response
+    }
+
+    fn handle_get_config(&self) -> CtlResponse {
+        match limefan_config::to_toml_string(&self.lock().config()) {
+            Ok(toml) => CtlResponse::succeed().with(|response| response.config = Some(toml)),
+            Err(error) => CtlResponse::failure(CtlErrorKind::Internal, error.to_string()),
+        }
+    }
+
+    fn handle_apply_config(&self, toml: &str) -> CtlResponse {
+        match limefan_config::parse(toml) {
+            Ok(config) => match self.lock().apply_config(config) {
+                Ok(issues) => CtlResponse::succeed().with(|response| response.warnings = issues),
+                Err(error) => CtlResponse::failure(CtlErrorKind::Engine, error.to_string()),
+            },
+            Err(error) => {
+                CtlResponse::failure(CtlErrorKind::InvalidRequest, format!("配置解析失败：{error}"))
+            }
+        }
+    }
+
+    fn handle_set_enabled(&self, control: &str, enabled: bool) -> CtlResponse {
+        if self.lock().set_enabled(control, enabled) {
+            CtlResponse::succeed()
+        } else {
+            CtlResponse::failure(CtlErrorKind::UnknownControl, format!("没有这个控制点：{control}"))
+        }
+    }
+
+    fn handle_set_manual(&self, control: &str, percent: f32) -> CtlResponse {
+        if !(0.0..=100.0).contains(&percent) || !percent.is_finite() {
+            return CtlResponse::failure(
+                CtlErrorKind::InvalidRequest,
+                format!("占空比必须落在 0..=100，收到 {percent}"),
+            );
+        }
+        if self.lock().set_manual(control, percent) {
+            CtlResponse::succeed()
+        } else {
+            CtlResponse::failure(CtlErrorKind::UnknownControl, format!("没有这个控制点：{control}"))
+        }
+    }
+
+    fn handle_set_force_apply(&self, control: &str, force: bool) -> CtlResponse {
+        if self.lock().set_force_apply(control, force) {
+            CtlResponse::succeed()
+        } else {
+            CtlResponse::failure(CtlErrorKind::UnknownControl, format!("没有这个控制点：{control}"))
+        }
+    }
+
+    fn handle_cancel_calibration(&self) -> CtlResponse {
+        if self.lock().cancel_calibration() {
+            CtlResponse::succeed()
+        } else {
+            CtlResponse::failure(CtlErrorKind::Calibration, "当前没有正在进行的校准")
+        }
+    }
+
+    fn handle_restore_control(&self, control: &str) -> CtlResponse {
+        if self.lock().restore_control(control) {
+            CtlResponse::succeed()
+        } else {
+            CtlResponse::failure(CtlErrorKind::UnknownControl, format!("没有这个控制点：{control}"))
+        }
     }
 }
 

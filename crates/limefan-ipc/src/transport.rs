@@ -114,7 +114,9 @@ impl<Resp: WireResponse> Connection<Resp> {
 
         // 刻意**不**设非阻塞：见模块文档。超时不依赖它。
         let interruptible = false;
-        let (recv_half, send_half) = stream.split();
+        let shared = Arc::new(stream);
+        let recv_half = SharedStream(Arc::clone(&shared));
+        let send_half = SharedStream(shared);
         let (sender, responses) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let in_flight = Arc::new(AtomicU32::new(0));
@@ -233,6 +235,24 @@ impl<Resp> Drop for Connection<Resp> {
 }
 
 /// 读线程：把完整帧推进 channel。
+struct SharedStream(Arc<interprocess::local_socket::Stream>);
+
+impl io::Read for SharedStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl io::Write for SharedStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
 fn read_loop(
     mut reader: impl io::Read,
     sender: std::sync::mpsc::Sender<ReaderEvent>,

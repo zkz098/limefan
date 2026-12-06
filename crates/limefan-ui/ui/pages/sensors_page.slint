@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 传感器监控页面：支持按关键字搜索与分类过滤，突出显示正在被曲线引用的传感器。
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SensorRow } from "../types.slint";
+import { RiIcon, SecondaryButton, Badge, Card, SearchField, EmptyState } from "../components.slint";
+
+export component SensorsPage inherits VerticalLayout {
+    in property <bool> connected: false;
+    in property <[SensorRow]> sensors;
+    in-out property <string> search_text: "";
+    /// "all" | "temperature" | "rpm" | "control"
+    in-out property <string> kind_filter: "all";
+
+    padding: Theme.gap_page;
+    spacing: 12px;
+
+    // 顶部搜索与分类过滤栏
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: center;
+
+        SearchField {
+            horizontal-stretch: 1;
+            text <=> root.search_text;
+            placeholder: @tr("按名称或 ID 过滤传感器...");
+        }
+
+        SecondaryButton {
+            text: @tr("全部");
+            active: root.kind_filter == "all";
+            clicked => { root.kind_filter = "all"; }
+        }
+        SecondaryButton {
+            text: @tr("温度");
+            icon: @image-url("../assets/icons/temp-hot-line.svg");
+            active: root.kind_filter == "temperature";
+            clicked => { root.kind_filter = "temperature"; }
+        }
+        SecondaryButton {
+            text: @tr("转速");
+            icon: @image-url("../assets/icons/speed-up-line.svg");
+            active: root.kind_filter == "rpm";
+            clicked => { root.kind_filter = "rpm"; }
+        }
+        SecondaryButton {
+            text: @tr("占空比");
+            icon: @image-url("../assets/icons/dashboard-3-line.svg");
+            active: root.kind_filter == "control";
+            clicked => { root.kind_filter = "control"; }
+        }
+    }
+
+    if root.sensors.length == 0 : EmptyState {
+        vertical-stretch: 1;
+        icon: @image-url("../assets/icons/cpu-line.svg");
+        title: root.connected ? @tr("没有匹配或可用的传感器") : @tr("等待连接特权服务");
+        detail: root.connected
+            ? "尝试清空搜索条件，或检查硬件后端是否正常采样。"
+            : "连接引擎后，此处将实时显示温度、风扇转速与 PWM 占空比读数。";
+    }
+
+    if root.sensors.length > 0 : Card {
+        vertical-stretch: 1;
+
+        ScrollView {
+            width: 100%;
+            height: 100%;
+
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+
+                for s in root.sensors : Rectangle {
+                    visible: (root.kind_filter == "all" || s.kind == root.kind_filter);
+                    height: self.visible ? 44px : 0px;
+                    border-radius: Theme.radius_control;
+                    background: s.used ? Theme.accent_soft.with-alpha(0.45) : transparent;
+
+                    if self.visible : HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        alignment: center;
+
+                        RiIcon {
+                            icon_source: s.kind == "temperature" ? @image-url("../assets/icons/temp-hot-line.svg")
+                                : (s.kind == "rpm" ? @image-url("../assets/icons/speed-up-line.svg")
+                                : @image-url("../assets/icons/dashboard-3-line.svg"));
+                            icon_size: 16px;
+                            icon_color: s.used ? Theme.accent : Theme.text_muted;
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 1px;
+                            alignment: center;
+
+                            Text {
+                                text: s.name;
+                                color: Theme.text;
+                                font-size: Theme.font_body;
+                                font-weight: s.used ? 600 : 500;
+                            }
+                            Text {
+                                text: s.id;
+                                color: Theme.text_faint;
+                                font-size: 10px;
+                                font-family: Theme.font_mono;
+                            }
+                        }
+
+                        if s.used : Badge {
+                            text: @tr("曲线引用中");
+                            tone: "accent";
+                        }
+
+                        Text {
+                            text: s.value;
+                            color: s.value == "读不到" ? Theme.text_faint : Theme.text;
+                            font-size: Theme.font_body;
+                            font-family: Theme.font_mono;
+                            font-weight: 700;
+                            min-width: 84px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

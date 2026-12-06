@@ -1,0 +1,281 @@
+# English translation for limefan-ui.
+# Copyright (C) 2026 The limefan contributors
+# This file is distributed under the same license as the limefan package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: limefan-ui 0.1.0\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "limefan · 风扇控制"
+msgstr "limefan · Fan Control"
+
+msgid "显示主窗口"
+msgstr "Show Window"
+
+msgid "全部交还固件"
+msgstr "Restore All to Firmware"
+
+msgid "退出界面"
+msgstr "Quit UI"
+
+msgid "控制点"
+msgstr "Controls"
+
+msgid "风扇曲线"
+msgstr "Curves"
+
+msgid "传感器监控"
+msgstr "Sensors"
+
+msgid "系统设置"
+msgstr "Settings"
+
+msgid "特权服务"
+msgstr "Service"
+
+msgid "运行中"
+msgstr "Running"
+
+msgid "未启动"
+msgstr "Stopped"
+
+msgid "启动引擎"
+msgstr "Start Engine"
+
+msgid "浅色"
+msgstr "Light"
+
+msgid "深色"
+msgstr "Dark"
+
+msgid "刷新"
+msgstr "Refresh"
+
+msgid "控制点管理"
+msgstr "Fan Controls"
+
+msgid "风扇曲线配置"
+msgstr "Fan Curves"
+
+msgid "硬件传感器监控"
+msgstr "Hardware Sensors"
+
+msgid "系统与设置"
+msgstr "System & Settings"
+
+msgid "引擎离线"
+msgstr "Engine Offline"
+
+msgid "交还固件"
+msgstr "Restore"
+
+msgid "校准"
+msgstr "Calibrate"
+
+msgid "改曲线"
+msgstr "Edit Curve"
+
+msgid "目标指令"
+msgstr "Target"
+
+msgid "硬件反馈"
+msgstr "Hardware"
+
+msgid "实测转速"
+msgstr "RPM"
+
+msgid "手动占空比"
+msgstr "Manual Duty"
+
+msgid "只看已启用"
+msgstr "Enabled only"
+
+msgid "取消校准"
+msgstr "Cancel"
+
+msgid "暂无可用的控制点"
+msgstr "No Controls Available"
+
+msgid "特权服务未运行"
+msgstr "Service Not Running"
+
+msgid "启动临时引擎"
+msgstr "Start Temporary Engine"
+
+msgid "新建"
+msgstr "New"
+
+msgid "保存曲线"
+msgstr "Save Curve"
+
+msgid "应用并保存"
+msgstr "Apply & Save"
+
+msgid "按比例同步"
+msgstr "Proportional Sync"
+
+msgid "未选中任何曲线"
+msgstr "No Curve Selected"
+
+msgid "新建第一条曲线"
+msgstr "Create First Curve"
+
+msgid "未保存"
+msgstr "Unsaved"
+
+msgid "最低温度"
+msgstr "Min Temp"
+
+msgid "最高温度"
+msgstr "Max Temp"
+
+msgid "最低转速"
+msgstr "Min Speed"
+
+msgid "最高转速"
+msgstr "Max Speed"
+
+msgid "固定占空比"
+msgstr "Fixed Duty"
+
+msgid "跟随目标控制点 ID"
+msgstr "Target Control ID"
+
+msgid "转速偏移量"
+msgstr "Speed Offset"
+
+msgid "空闲温度"
+msgstr "Idle Temp"
+
+msgid "负载温度"
+msgstr "Load Temp"
+
+msgid "步进幅度"
+msgstr "Step Size"
+
+msgid "死区范围"
+msgstr "Deadband"
+
+msgid "回落温度"
+msgstr "Idle Temp"
+
+msgid "触发温度"
+msgstr "Trigger Temp"
+
+msgid "空闲转速"
+msgstr "Idle Speed"
+
+msgid "触发转速"
+msgstr "Trigger Speed"
+
+msgid "聚合函数"
+msgstr "Function"
+
+msgid "参与曲线（逗号分隔）"
+msgstr "Source Curves (comma-separated)"
+
+msgid "按名称或 ID 过滤传感器..."
+msgstr "Filter sensors by name or ID..."
+
+msgid "全部"
+msgstr "All"
+
+msgid "温度"
+msgstr "Temp"
+
+msgid "转速"
+msgstr "RPM"
+
+msgid "占空比"
+msgstr "Duty"
+
+msgid "曲线引用中"
+msgstr "In Use"
+
+msgid "没有匹配或可用的传感器"
+msgstr "No Matching Sensors"
+
+msgid "等待连接特权服务"
+msgstr "Waiting for Service"
+
+msgid "外观与主题"
+msgstr "Appearance & Theme"
+
+msgid "跟随系统"
+msgstr "System"
+
+msgid "浅色模式"
+msgstr "Light"
+
+msgid "深色模式"
+msgstr "Dark"
+
+msgid "界面语言"
+msgstr "Language"
+
+msgid "关闭窗口时最小化到系统托盘（保持界面后台驻留）"
+msgstr "Minimize to system tray on close"
+
+msgid "配置档管理"
+msgstr "Profiles"
+
+msgid "当前使用"
+msgstr "Active"
+
+msgid "读取异常"
+msgstr "Load Error"
+
+msgid "载入"
+msgstr "Load"
+
+msgid "暂无配置档记录。"
+msgstr "No profiles found."
+
+msgid "特权服务与控制权"
+msgstr "Service & Control"
+
+msgid "停止后台服务"
+msgstr "Stop Service"
+
+msgid "关于 limefan"
+msgstr "About limefan"
+
+msgid "新建风扇曲线"
+msgstr "New Fan Curve"
+
+msgid "曲线名称"
+msgstr "Curve Name"
+
+msgid "曲线类型"
+msgstr "Curve Type"
+
+msgid "取消"
+msgstr "Cancel"
+
+msgid "创建曲线"
+msgstr "Create"
+
+msgid "图形曲线 (Graph)"
+msgstr "Graph Curve"
+
+msgid "线性曲线 (Linear)"
+msgstr "Linear Curve"
+
+msgid "定速曲线 (Flat)"
+msgstr "Flat Curve"
+
+msgid "同步曲线 (Sync)"
+msgstr "Sync Curve"
+
+msgid "自动闭环 (Auto)"
+msgstr "Auto Curve"
+
+msgid "触发阶跃 (Trigger)"
+msgstr "Trigger Curve"
+
+msgid "组合曲线 (Mix)"
+msgstr "Mix Curve"

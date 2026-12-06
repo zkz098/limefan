@@ -200,15 +200,9 @@ impl Supervisor {
 
     /// 推进一次监督。`now` 由调用方给（测试用假时钟）。
     pub fn poll(&mut self, now: Instant) -> SupervisorEvent {
-        // 被显式停掉之后什么都不做。
-        if matches!(self.state, SupervisorState::Stopped) {
+        if matches!(self.state, SupervisorState::Stopped | SupervisorState::GaveUp { .. }) {
             return SupervisorEvent::None;
         }
-        // 已经放弃了：不再尝试（但保留状态供 status 显示）。
-        if matches!(self.state, SupervisorState::GaveUp { .. }) {
-            return SupervisorEvent::None;
-        }
-        // 已知"起来也没用"：保持摘除状态，不重启。
         if let Some(reason) = self.unusable.clone() {
             if self.child.is_some() {
                 self.kill_child();
@@ -216,65 +210,72 @@ impl Supervisor {
             self.state = SupervisorState::GaveUp { reason: reason.clone() };
             return SupervisorEvent::GaveUp { reason };
         }
-
-        // 1) 在跑：检查还活着吗；顺手判断"稳定运行"。
-        if let Some(child) = self.child.as_mut() {
-            if child.is_alive() {
-                let mut event = SupervisorEvent::None;
-                if let Some(since) = self.alive_since
-                    && now.duration_since(since) >= self.policy.healthy_after
-                    && (self.consecutive_failures > 0 || !self.recovery_reported)
-                {
-                    self.consecutive_failures = 0;
-                    self.restarts.clear();
-                    if !self.recovery_reported {
-                        self.recovery_reported = true;
-                        event = SupervisorEvent::Recovered;
-                    }
-                }
-                self.state = SupervisorState::Running;
-                return event;
-            }
-            // 死了。
-            self.child = None;
-            // 稳定运行过就不算"连续失败"。
-            if let Some(since) = self.alive_since
-                && now.duration_since(since) >= self.policy.healthy_after
-            {
-                self.consecutive_failures = 0;
-                self.restarts.clear();
-            }
-            self.alive_since = None;
-            self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-            return self.schedule_restart(now, None);
+        if self.child.is_some() {
+            return self.poll_running_child(now);
         }
+        self.poll_pending_start(now)
+    }
 
-        // 2) 没在跑：到点了吗？
-        match self.next_attempt {
-            Some(at) if now >= at => match (self.spawn)() {
-                Ok(child) => {
-                    let attempt = self.consecutive_failures.max(1);
-                    self.child = Some(child);
-                    self.alive_since = Some(now);
-                    self.next_attempt = None;
-                    self.recovery_reported = false;
-                    self.state = SupervisorState::Running;
-                    // 首次启动不占用重启预算：预算说的是"重启"。
-                    // （重启**尝试**在 `schedule_restart` 里就已经记账了。）
-                    if !self.started_once {
-                        self.started_once = true;
-                        SupervisorEvent::Started
-                    } else {
-                        SupervisorEvent::Restarted { attempt }
-                    }
+    fn poll_running_child(&mut self, now: Instant) -> SupervisorEvent {
+        let alive = self.child.as_mut().is_some_and(|child| child.is_alive());
+        if alive {
+            return self.check_healthy(now);
+        }
+        self.child = None;
+        if let Some(since) = self.alive_since
+            && now.duration_since(since) >= self.policy.healthy_after
+        {
+            self.consecutive_failures = 0;
+            self.restarts.clear();
+        }
+        self.alive_since = None;
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        self.schedule_restart(now, None)
+    }
+
+    fn check_healthy(&mut self, now: Instant) -> SupervisorEvent {
+        let mut event = SupervisorEvent::None;
+        if let Some(since) = self.alive_since
+            && now.duration_since(since) >= self.policy.healthy_after
+            && (self.consecutive_failures > 0 || !self.recovery_reported)
+        {
+            self.consecutive_failures = 0;
+            self.restarts.clear();
+            if !self.recovery_reported {
+                self.recovery_reported = true;
+                event = SupervisorEvent::Recovered;
+            }
+        }
+        self.state = SupervisorState::Running;
+        event
+    }
+
+    fn poll_pending_start(&mut self, now: Instant) -> SupervisorEvent {
+        let Some(at) = self.next_attempt else {
+            return SupervisorEvent::None;
+        };
+        if now < at {
+            return SupervisorEvent::None;
+        }
+        match (self.spawn)() {
+            Ok(child) => {
+                let attempt = self.consecutive_failures.max(1);
+                self.child = Some(child);
+                self.alive_since = Some(now);
+                self.next_attempt = None;
+                self.recovery_reported = false;
+                self.state = SupervisorState::Running;
+                if !self.started_once {
+                    self.started_once = true;
+                    SupervisorEvent::Started
+                } else {
+                    SupervisorEvent::Restarted { attempt }
                 }
-                Err(error) => {
-                    self.consecutive_failures = self.consecutive_failures.saturating_add(1);
-                    self.schedule_restart(now, Some(error))
-                }
-            },
-            Some(_) => SupervisorEvent::None,
-            None => SupervisorEvent::None,
+            }
+            Err(error) => {
+                self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+                self.schedule_restart(now, Some(error))
+            }
         }
     }
 

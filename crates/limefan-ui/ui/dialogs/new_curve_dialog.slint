@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 新建曲线对话框。
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SensorRow } from "../types.slint";
+import { PrimaryButton, SecondaryButton, IconButton, RiIcon } from "../components.slint";
+
+component CurveKindOption inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <image> icon;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 46px;
+    border-radius: Theme.radius_control;
+    border-width: 1px;
+    background: root.selected ? Theme.accent_soft : Theme.bg_sunken;
+    border-color: root.selected ? Theme.accent : (ta.has-hover ? Theme.border_strong : Theme.border);
+    animate background { duration: 100ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: center;
+
+        RiIcon {
+            icon_source: root.icon;
+            icon_size: 16px;
+            icon_color: root.selected ? Theme.accent : Theme.text_muted;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.font_body;
+                font-weight: 600;
+            }
+            Text {
+                text: root.subtitle;
+                color: Theme.text_muted;
+                font-size: 11px;
+            }
+        }
+
+        if root.selected : RiIcon {
+            icon_source: @image-url("../assets/icons/check-line.svg");
+            icon_size: 16px;
+            icon_color: Theme.accent;
+        }
+    }
+}
+
+export component NewCurveDialog inherits Rectangle {
+    in-out property <bool> open: false;
+    in-out property <string> curve_name: "新曲线";
+    in-out property <string> curve_kind: "graph";
+    in-out property <string> curve_source: "";
+    in property <[SensorRow]> sensors;
+
+    callback created(string, string, string);
+
+    visible: root.open;
+    background: Theme.scrim;
+
+    // 拦截背景点击，防止穿透到底层页面
+    TouchArea {}
+
+    Rectangle {
+        width: min(520px, parent.width - 48px);
+        height: min(600px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.bg_raised;
+        border-color: Theme.border_strong;
+        border-width: 1px;
+        border-radius: Theme.radius_card;
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 14px;
+
+            // 标题栏
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: @tr("新建风扇曲线");
+                    color: Theme.text;
+                    font-size: Theme.font_title;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    icon: @image-url("../assets/icons/close-line.svg");
+                    clicked => { root.open = false; }
+                }
+            }
+
+            // 名称输入
+            VerticalLayout {
+                spacing: 6px;
+                Text { text: @tr("曲线名称"); color: Theme.text_muted; font-size: Theme.font_small; font-weight: 600; }
+                Rectangle {
+                    height: 34px;
+                    background: Theme.bg_sunken;
+                    border-color: Theme.border;
+                    border-width: 1px;
+                    border-radius: Theme.radius_control;
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 100%;
+                        text <=> root.curve_name;
+                        color: Theme.text;
+                        font-size: Theme.font_small;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // 曲线类型选择
+            VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 6px;
+                Text { text: @tr("曲线类型"); color: Theme.text_muted; font-size: Theme.font_small; font-weight: 600; }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 6px;
+                        padding-right: 4px;
+
+                        CurveKindOption {
+                            title: @tr("图形曲线 (Graph)");
+                            subtitle: "在坐标画布上自由拖拽、增删控制点";
+                            icon: @image-url("../assets/icons/line-chart-line.svg");
+                            selected: root.curve_kind == "graph";
+                            clicked => { root.curve_kind = "graph"; }
+                        }
+                        CurveKindOption {
+                            title: @tr("线性曲线 (Linear)");
+                            subtitle: "根据最低/最高温度区间线性调节占空比";
+                            icon: @image-url("../assets/icons/temp-hot-line.svg");
+                            selected: root.curve_kind == "linear";
+                            clicked => { root.curve_kind = "linear"; }
+                        }
+                        CurveKindOption {
+                            title: @tr("定速曲线 (Flat)");
+                            subtitle: "恒定输出固定转速百分比";
+                            icon: @image-url("../assets/icons/speed-up-line.svg");
+                            selected: root.curve_kind == "flat";
+                            clicked => { root.curve_kind = "flat"; }
+                        }
+                        CurveKindOption {
+                            title: @tr("同步曲线 (Sync)");
+                            subtitle: "跟随另一个控制点的输出并支持偏移/比例";
+                            icon: @image-url("../assets/icons/restart-line.svg");
+                            selected: root.curve_kind == "sync";
+                            clicked => { root.curve_kind = "sync"; }
+                        }
+                        CurveKindOption {
+                            title: @tr("自动闭环 (Auto)");
+                            subtitle: "根据温度趋势自适应步进调节，带死区防抖";
+                            icon: @image-url("../assets/icons/pulse-line.svg");
+                            selected: root.curve_kind == "auto";
+                            clicked => { root.curve_kind = "auto"; }
+                        }
+                        CurveKindOption {
+                            title: @tr("触发阶跃 (Trigger)");
+                            subtitle: "超过负载阈值立即切到高转速，降温再回落";
+                            icon: @image-url("../assets/icons/rocket-line.svg");
+                            selected: root.curve_kind == "trigger";
+                            clicked => { root.curve_kind = "trigger"; }
+                        }
+                        CurveKindOption {
+                            title: @tr("组合曲线 (Mix)");
+                            subtitle: "对多条曲线取 Max / Min / Average / Sum";
+                            icon: @image-url("../assets/icons/equalizer-line.svg");
+                            selected: root.curve_kind == "mix";
+                            clicked => { root.curve_kind = "mix"; }
+                        }
+                    }
+                }
+            }
+
+            // 输入源 ID（带快捷点选）
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: "输入源 ID（传感器或控制点 ID，留空则使用默认）";
+                    color: Theme.text_muted;
+                    font-size: Theme.font_small;
+                    font-weight: 600;
+                }
+                Rectangle {
+                    height: 34px;
+                    background: Theme.bg_sunken;
+                    border-color: Theme.border;
+                    border-width: 1px;
+                    border-radius: Theme.radius_control;
+                    TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: 100%;
+                        text <=> root.curve_source;
+                        color: Theme.text;
+                        font-size: Theme.font_small;
+                        font-family: Theme.font_mono;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // 底部按钮
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+
+                SecondaryButton {
+                    text: @tr("取消");
+                    clicked => { root.open = false; }
+                }
+                PrimaryButton {
+                    text: @tr("创建曲线");
+                    icon: @image-url("../assets/icons/check-line.svg");
+                    enabled: root.curve_name != "";
+                    clicked => {
+                        root.created(root.curve_name, root.curve_kind, root.curve_source);
+                        root.open = false;
+                    }
+                }
+            }
+        }
+    }
+}

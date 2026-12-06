@@ -66,6 +66,14 @@ pub enum UiCommand {
         fast: bool,
     },
     CancelCalibration,
+    RestoreAll,
+    LoadProfile {
+        name: String,
+    },
+    SaveProfile {
+        name: String,
+    },
+    Shutdown,
     /// 立刻拉一次（用户点了刷新）。
     Refresh,
 }
@@ -77,6 +85,8 @@ pub struct Update {
     pub snapshot: Snapshot,
     /// 当前生效的配置（曲线定义从这里来）。
     pub config: limefan_config::LimefanConfig,
+    /// 可用配置档列表。
+    pub profiles: Vec<limefan_ctl::ProfileDto>,
 }
 
 /// 桥的发送端（UI 线程持有）。
@@ -122,6 +132,7 @@ fn worker(
     let mut client: Option<CtlClient> = None;
     // 上一次成功拉到的配置：只在配置变化时重新拉（SaveProfile/LoadProfile 之后）
     let mut config = limefan_config::LimefanConfig::empty();
+    let mut profiles = Vec::new();
     let mut dirty = true;
 
     loop {
@@ -152,7 +163,7 @@ fn worker(
 
         // 3) 拉一次快照
         if let Some(active) = client.as_mut() {
-            match sample(active, &mut config, &mut dirty) {
+            match sample(active, &mut config, &mut profiles, &mut dirty) {
                 Ok(update) => on_update(update),
                 Err(error) => {
                     on_error(format!("{error}"));
@@ -169,6 +180,7 @@ fn worker(
 fn sample(
     client: &mut CtlClient,
     config: &mut limefan_config::LimefanConfig,
+    profiles: &mut Vec<limefan_ctl::ProfileDto>,
     dirty: &mut bool,
 ) -> Result<Update, limefan_ipc::IpcError> {
     let status = client.status()?;
@@ -180,9 +192,12 @@ fn sample(
         {
             *config = parsed;
         }
+        if let Ok(list) = client.profiles() {
+            *profiles = list;
+        }
         *dirty = false;
     }
-    Ok(Update { status, snapshot, config: config.clone() })
+    Ok(Update { status, snapshot, config: config.clone(), profiles: profiles.clone() })
 }
 
 /// 把一条界面命令发给引擎。
@@ -198,7 +213,23 @@ fn apply(
         UiCommand::Restore { control } => client.restore_control(control),
         UiCommand::StartCalibration { control, fast } => client.start_calibration(control, *fast),
         UiCommand::CancelCalibration => client.cancel_calibration(),
-        UiCommand::Refresh => Ok(()),
+        UiCommand::RestoreAll => client.restore_all(),
+        UiCommand::LoadProfile { name } => {
+            client.load_profile(name)?;
+            *dirty = true;
+            Ok(())
+        }
+        UiCommand::SaveProfile { name } => {
+            let toml = limefan_config::to_toml_string(config).unwrap_or_default();
+            client.save_profile(name, &toml)?;
+            *dirty = true;
+            Ok(())
+        }
+        UiCommand::Shutdown => client.shutdown(),
+        UiCommand::Refresh => {
+            *dirty = true;
+            Ok(())
+        }
         UiCommand::SaveCurve { name, points } => {
             // 曲线改的是**配置**：先在本地那份副本上改，再整份推回引擎。
             if !crate::view_model::set_graph_points(config, name, points.clone()) {
@@ -287,7 +318,7 @@ mod tests {
         harness.tick(3);
         let mut config = limefan_config::LimefanConfig::empty();
         let mut dirty = true;
-        let update = sample(&mut harness.client, &mut config, &mut dirty).unwrap();
+        let update = sample(&mut harness.client, &mut config, &mut Vec::new(), &mut dirty).unwrap();
         assert_eq!(update.status.backend, "mock-nct6687");
         assert_eq!(update.snapshot.seq, 3);
         assert!(!update.config.curves.is_empty(), "配置也要拉到（曲线页要用）");
@@ -295,7 +326,7 @@ mod tests {
 
         // 再拉一次：配置不该重复拉（dirty 已经是 false）
         let mut dirty = false;
-        let update = sample(&mut harness.client, &mut config, &mut dirty).unwrap();
+        let update = sample(&mut harness.client, &mut config, &mut Vec::new(), &mut dirty).unwrap();
         assert!(!update.config.curves.is_empty(), "本地那份副本还在");
     }
 
@@ -351,7 +382,7 @@ mod tests {
         let mut dirty = true;
 
         // 先从引擎拉一份配置过来（界面就是这么拿到曲线定义的）
-        let _ = sample(&mut harness.client, &mut config, &mut dirty).unwrap();
+        let _ = sample(&mut harness.client, &mut config, &mut Vec::new(), &mut dirty).unwrap();
         assert!(!config.curves.is_empty());
 
         let new_points =
@@ -382,7 +413,7 @@ mod tests {
         let mut harness = Harness::start("ui-curve-noop");
         let mut config = limefan_config::LimefanConfig::empty();
         let mut dirty = true;
-        let _ = sample(&mut harness.client, &mut config, &mut dirty).unwrap();
+        let _ = sample(&mut harness.client, &mut config, &mut Vec::new(), &mut dirty).unwrap();
         let before = config.curves.len();
         apply(
             &mut harness.client,
@@ -399,7 +430,7 @@ mod tests {
         let mut harness = Harness::start("ui-curve-create-del");
         let mut config = limefan_config::LimefanConfig::empty();
         let mut dirty = true;
-        let _ = sample(&mut harness.client, &mut config, &mut dirty).unwrap();
+        let _ = sample(&mut harness.client, &mut config, &mut Vec::new(), &mut dirty).unwrap();
 
         let initial_count = config.curves.len();
         let entry = crate::view_model::create_default_curve("MyLinearFan", "linear", "CPU").unwrap();

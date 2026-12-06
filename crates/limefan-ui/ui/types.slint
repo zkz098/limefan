@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 界面用的数据结构。全部由 Rust 填充（`view_model.rs`），`.slint` 只读。
+// 界面数据结构：全部由 Rust (`view_model.rs`) 填充，`.slint` 只负责展示。
 
-/// 一个控制点在界面上的样子。
+/// 曲线上的归一化点 (0..1)。
+export struct CurvePoint {
+    x: float,
+    y: float,
+}
+
+/// 控制点卡片数据。
 export struct ControlRow {
     id: string,
     name: string,
@@ -15,62 +21,73 @@ export struct ControlRow {
     rpm: float,
     enabled: bool,
     manual: bool,
-    /// 手动模式下的目标百分比。
+    /// 手动模式目标百分比（取自配置，避免拖动回弹）。
     manual_percent: float,
-    /// 别的程序在写这个控制点。
     external_override: bool,
-    /// 在避让区里（用户设的"别停在这个区间"）。
     in_avoid: bool,
-    /// 被引擎接管了吗（没接管 = 交还固件中）。
     activated: bool,
-    /// 状态徽章的文案与配色（由 Rust 决定，界面不判断）。
     status_text: string,
     status_tone: string,
 }
 
-/// 一个传感器在界面上的样子。
+/// 传感器列表行。
 export struct SensorRow {
     id: string,
     name: string,
-    /// 格式化好的读数（"45.0 °C" / "1039 rpm" / "读不到"）。
     value: string,
-    kind: string, // temperature / rpm / control / other
-    /// 曲线用到了它吗（用到的高亮）。
+    /// "temperature" | "rpm" | "control" | "other"
+    kind: string,
     used: bool,
 }
 
-/// 一条曲线（支持全部 7 种 FanControl 内置曲线类型及其参数）。
+/// 曲线列表行（覆盖全部 7 种 FanControl 曲线类型）。
 export struct CurveRow {
     name: string,
-    /// 曲线类型的中文名（"图形" / "线性" / "定速" / "同步" / "自动" / "触发" / "组合"）。
+    /// 中文标签："图形" | "线性" | "定速" | "同步" | "自动" | "触发" | "组合"
     mode: string,
-    /// 曲线类型的标识符（"graph" / "linear" / "flat" / "sync" / "auto" / "trigger" / "mix"）。
+    /// 标识符："graph" | "linear" | "flat" | "sync" | "auto" | "trigger" | "mix"
     kind: string,
-    /// 输入传感器描述。
     source: string,
-    /// 当前运算输出（"42%"）。
     output: string,
-    // Linear / Trigger / Auto 参数
+    // Linear / Trigger / Auto
     min_temp: float,
     max_temp: float,
     min_speed: float,
     max_speed: float,
-    // Flat 定速参数
+    // Flat
     flat_speed: float,
-    // Sync 同步参数
+    // Sync
     sync_control: string,
     sync_offset: float,
     sync_proportional: bool,
-    // Auto 自动参数
+    // Auto
     auto_step: float,
     auto_deadband: float,
-    // Mix 组合参数
+    // Mix
     mix_function: string,
     mix_curves: string,
 }
 
-/// 后端提示（`status.warnings`）。
+/// 状态通知横幅。
 export struct Notice {
     text: string,
-    tone: string, // info / warning / danger
+    /// "info" | "warning" | "danger"
+    tone: string,
+}
+
+/// 配置档摘要。
+export struct ProfileRow {
+    name: string,
+    summary: string,
+    current: bool,
+    error: string,
+}
+
+/// 校准进度。
+export struct CalibrationBanner {
+    active: bool,
+    control: string,
+    stage: string,
+    current_percent: int,
+    recorded_points: int,
 }

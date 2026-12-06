@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 风扇曲线页面：左侧曲线列表（增删切换）+ 右侧交互画布与 7 类曲线参数编辑器。
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { CurveRow, CurvePoint } from "../types.slint";
+import { CurveEditor } from "../curve_editor.slint";
+import {
+    RiIcon, PrimaryButton, SecondaryButton, IconButton,
+    Badge, Card, CheckBox, EmptyState, ParamSlider,
+} from "../components.slint";
+
+export component CurvesPage inherits HorizontalLayout {
+    in property <[CurveRow]> curves;
+    in property <CurveRow> active_curve;
+    in property <string> selected_name;
+    in property <[CurvePoint]> curve_points;
+    in property <string> curve_path;
+    in property <float> curve_input: -1.0;
+    in property <float> curve_output: -1.0;
+    in property <float> curve_temp_min: 20.0;
+    in property <float> curve_temp_max: 100.0;
+    in property <bool> curve_dirty: false;
+
+    // 当前选中曲线的本地可编辑副本
+    in-out property <string> edit_kind: "graph";
+    in-out property <string> edit_mode: "";
+    in-out property <string> edit_source: "";
+    in-out property <string> edit_output: "—";
+    in-out property <float> edit_min_temp: 35.0;
+    in-out property <float> edit_max_temp: 75.0;
+    in-out property <float> edit_min_speed: 30.0;
+    in-out property <float> edit_max_speed: 80.0;
+    in-out property <float> edit_flat_speed: 50.0;
+    in-out property <string> edit_sync_control: "";
+    in-out property <float> edit_sync_offset: 0.0;
+    in-out property <bool> edit_sync_proportional: false;
+    in-out property <float> edit_auto_step: 2.0;
+    in-out property <float> edit_auto_deadband: 3.0;
+    in-out property <string> edit_mix_function: "max";
+    in-out property <string> edit_mix_curves: "";
+
+    function sync_from_active() {
+        if root.active_curve.name != "" {
+            root.edit_kind = root.active_curve.kind;
+            root.edit_mode = root.active_curve.mode;
+            root.edit_source = root.active_curve.source;
+            root.edit_output = root.active_curve.output;
+            root.edit_min_temp = root.active_curve.min_temp;
+            root.edit_max_temp = root.active_curve.max_temp;
+            root.edit_min_speed = root.active_curve.min_speed;
+            root.edit_max_speed = root.active_curve.max_speed;
+            root.edit_flat_speed = root.active_curve.flat_speed;
+            root.edit_sync_control = root.active_curve.sync_control;
+            root.edit_sync_offset = root.active_curve.sync_offset;
+            root.edit_sync_proportional = root.active_curve.sync_proportional;
+            root.edit_auto_step = root.active_curve.auto_step;
+            root.edit_auto_deadband = root.active_curve.auto_deadband;
+            root.edit_mix_function = root.active_curve.mix_function;
+            root.edit_mix_curves = root.active_curve.mix_curves;
+        }
+    }
+
+    init => { root.sync_from_active(); }
+    changed selected_name => { root.sync_from_active(); }
+
+    callback curve_selected(string);
+    callback new_curve_requested();
+    callback curve_deleted(string);
+    callback point_moved(int, float, float);
+    callback point_added(float, float);
+    callback point_removed(int);
+    callback editor_resized(length, length);
+    callback graph_saved();
+    callback linear_saved(string, string, float, float, float, float);
+    callback flat_saved(string, float);
+    callback sync_saved(string, string, float, bool);
+    callback auto_saved(string, string, float, float, float, float, float, float);
+    callback trigger_saved(string, string, float, float, float, float);
+    callback mix_saved(string, string, string);
+
+    padding: Theme.gap_page;
+    spacing: 14px;
+
+    // ======================================================== 左侧：曲线列表
+    Card {
+        width: 240px;
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: "曲线列表 (" + root.curves.length + ")";
+                    color: Theme.text;
+                    font-size: Theme.font_body;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                PrimaryButton {
+                    text: @tr("新建");
+                    icon: @image-url("../assets/icons/add-line.svg");
+                    clicked => { root.new_curve_requested(); }
+                }
+            }
+
+            if root.curves.length == 0 : Text {
+                text: "暂无曲线，点击右上角新建。";
+                color: Theme.text_muted;
+                font-size: Theme.font_small;
+                wrap: word-wrap;
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    padding-right: 4px;
+
+                    for c in root.curves : Rectangle {
+                        property <bool> is_sel: c.name == root.selected_name;
+                        height: 48px;
+                        border-radius: Theme.radius_control;
+                        background: self.is_sel ? Theme.accent_soft
+                            : (cta.has-hover ? Theme.bg_hover : Theme.bg_sunken);
+                        border-width: 1px;
+                        border-color: self.is_sel ? Theme.accent_border : Theme.border;
+
+                        cta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.edit_kind = c.kind;
+                                root.edit_mode = c.mode;
+                                root.edit_source = c.source;
+                                root.edit_output = c.output;
+                                root.edit_min_temp = c.min_temp;
+                                root.edit_max_temp = c.max_temp;
+                                root.edit_min_speed = c.min_speed;
+                                root.edit_max_speed = c.max_speed;
+                                root.edit_flat_speed = c.flat_speed;
+                                root.edit_sync_control = c.sync_control;
+                                root.edit_sync_offset = c.sync_offset;
+                                root.edit_sync_proportional = c.sync_proportional;
+                                root.edit_auto_step = c.auto_step;
+                                root.edit_auto_deadband = c.auto_deadband;
+                                root.edit_mix_function = c.mix_function;
+                                root.edit_mix_curves = c.mix_curves;
+                                root.curve_selected(c.name);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 6px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+
+                                Text {
+                                    text: c.name;
+                                    color: Theme.text;
+                                    font-size: Theme.font_body;
+                                    font-weight: is_sel ? 700 : 500;
+                                }
+                                Text {
+                                    text: c.mode + " · " + c.output;
+                                    color: Theme.text_muted;
+                                    font-size: 11px;
+                                    font-family: Theme.font_mono;
+                                }
+                            }
+
+                            IconButton {
+                                icon: @image-url("../assets/icons/delete-bin-line.svg");
+                                text_color: Theme.danger;
+                                hover_color: Theme.danger_soft;
+                                clicked => { root.curve_deleted(c.name); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ======================================================== 右侧：编辑器与参数
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 12px;
+
+        if root.selected_name == "" : EmptyState {
+            vertical-stretch: 1;
+            icon: @image-url("../assets/icons/line-chart-line.svg");
+            title: @tr("未选中任何曲线");
+            detail: "在左侧选择一条曲线进行编辑，或点击「新建」创建 7 类风扇调速曲线之一。";
+            action_text: @tr("新建第一条曲线");
+            action => { root.new_curve_requested(); }
+        }
+
+        if root.selected_name != "" : VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+
+            // 顶栏：曲线名称 + 类型 + 实时输出 + 保存
+            Card {
+                height: 54px;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 10px;
+                    alignment: center;
+
+                    Text {
+                        text: root.selected_name;
+                        color: Theme.text;
+                        font-size: Theme.font_title;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Badge {
+                        text: root.edit_mode != "" ? root.edit_mode : root.edit_kind;
+                        tone: "accent";
+                    }
+
+                    if root.curve_dirty && root.edit_kind == "graph" : Badge {
+                        text: @tr("未保存");
+                        tone: "warning";
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    Text {
+                        text: "实时输出 " + root.edit_output;
+                        color: Theme.text_muted;
+                        font-size: Theme.font_small;
+                        font-family: Theme.font_mono;
+                        vertical-alignment: center;
+                    }
+
+                    if root.edit_kind == "graph" : PrimaryButton {
+                        text: @tr("保存曲线");
+                        icon: @image-url("../assets/icons/save-line.svg");
+                        enabled: root.curve_dirty;
+                        clicked => { root.graph_saved(); }
+                    }
+                }
+            }
+
+            // 交互式画布（Graph 可拖拽加删，Linear/Flat/Trigger/Auto 只读预览）
+            if root.edit_kind != "sync" && root.edit_kind != "mix" : CurveEditor {
+                vertical-stretch: 1;
+                min-height: 220px;
+                points: root.curve_points;
+                curve_path: root.curve_path;
+                input_position: root.curve_input;
+                output_position: root.curve_output;
+                temp_min: root.curve_temp_min;
+                temp_max: root.curve_temp_max;
+                editable: root.edit_kind == "graph";
+
+                point_moved(idx, x, y) => { root.point_moved(idx, x, y); }
+                point_added(x, y) => { root.point_added(x, y); }
+                point_removed(idx) => { root.point_removed(idx); }
+                resized(w, h) => { root.editor_resized(w, h); }
+            }
+
+            // 底部参数卡片（按曲线类型自适应）
+            Card {
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+
+                    // 1. Graph 提示
+                    if root.edit_kind == "graph" : HorizontalLayout {
+                        spacing: 8px;
+                        alignment: space-between;
+
+                        Text {
+                            text: "操作提示：左键拖拽控制点；点击画布空白处添加点；右键控制点删除（至少保留 2 个点）。";
+                            color: Theme.text_muted;
+                            font-size: Theme.font_small;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "输入源：" + (root.edit_source != "" ? root.edit_source : "未指定");
+                            color: Theme.text_faint;
+                            font-size: 11px;
+                            font-family: Theme.font_mono;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // 2. Linear 线性
+                    if root.edit_kind == "linear" : VerticalLayout {
+                        spacing: 8px;
+                        ParamSlider { label: @tr("最低温度"); value <=> root.edit_min_temp; minimum: 10; maximum: 90; unit: " °C"; }
+                        ParamSlider { label: @tr("最高温度"); value <=> root.edit_max_temp; minimum: 20; maximum: 110; unit: " °C"; }
+                        ParamSlider { label: @tr("最低转速"); value <=> root.edit_min_speed; minimum: 0; maximum: 100; unit: "%"; }
+                        ParamSlider { label: @tr("最高转速"); value <=> root.edit_max_speed; minimum: 0; maximum: 100; unit: "%"; }
+                        HorizontalLayout {
+                            alignment: end;
+                            PrimaryButton {
+                                text: @tr("应用并保存");
+                                icon: @image-url("../assets/icons/save-line.svg");
+                                clicked => {
+                                    root.linear_saved(root.selected_name, root.edit_source,
+                                        root.edit_min_temp, root.edit_max_temp, root.edit_min_speed, root.edit_max_speed);
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Flat 定速
+                    if root.edit_kind == "flat" : VerticalLayout {
+                        spacing: 8px;
+                        ParamSlider { label: @tr("固定占空比"); value <=> root.edit_flat_speed; minimum: 0; maximum: 100; unit: "%"; }
+                        HorizontalLayout {
+                            alignment: end;
+                            PrimaryButton {
+                                text: @tr("应用并保存");
+                                icon: @image-url("../assets/icons/save-line.svg");
+                                clicked => { root.flat_saved(root.selected_name, root.edit_flat_speed); }
+                            }
+                        }
+                    }
+
+                    // 4. Sync 同步
+                    if root.edit_kind == "sync" : VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: center;
+                            Text { text: @tr("跟随目标控制点 ID"); color: Theme.text_muted; font-size: Theme.font_small; width: 120px; }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                background: Theme.bg_sunken;
+                                border-color: Theme.border;
+                                border-width: 1px;
+                                border-radius: Theme.radius_control;
+                                TextInput {
+                                    x: 8px; width: parent.width - 16px; height: 100%;
+                                    text <=> root.edit_sync_control;
+                                    color: Theme.text; font-size: Theme.font_small; font-family: Theme.font_mono;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        ParamSlider { label: @tr("转速偏移量"); value <=> root.edit_sync_offset; minimum: -50; maximum: 50; unit: "%"; }
+                        HorizontalLayout {
+                            alignment: space-between;
+                            CheckBox {
+                                text: @tr("按比例同步");
+                                checked: root.edit_sync_proportional;
+                                toggled => { root.edit_sync_proportional = !root.edit_sync_proportional; }
+                            }
+                            PrimaryButton {
+                                text: @tr("应用并保存");
+                                icon: @image-url("../assets/icons/save-line.svg");
+                                clicked => {
+                                    root.sync_saved(root.selected_name, root.edit_sync_control,
+                                        root.edit_sync_offset, root.edit_sync_proportional);
+                                }
+                            }
+                        }
+                    }
+
+                    // 5. Auto 自动闭环
+                    if root.edit_kind == "auto" : VerticalLayout {
+                        spacing: 8px;
+                        ParamSlider { label: @tr("空闲温度"); value <=> root.edit_min_temp; minimum: 20; maximum: 80; unit: " °C"; }
+                        ParamSlider { label: @tr("负载温度"); value <=> root.edit_max_temp; minimum: 30; maximum: 105; unit: " °C"; }
+                        ParamSlider { label: @tr("最低转速"); value <=> root.edit_min_speed; minimum: 0; maximum: 100; unit: "%"; }
+                        ParamSlider { label: @tr("最高转速"); value <=> root.edit_max_speed; minimum: 0; maximum: 100; unit: "%"; }
+                        ParamSlider { label: @tr("步进幅度"); value <=> root.edit_auto_step; minimum: 1; maximum: 15; unit: "%"; }
+                        ParamSlider { label: @tr("死区范围"); value <=> root.edit_auto_deadband; minimum: 0; maximum: 10; unit: " °C"; }
+                        HorizontalLayout {
+                            alignment: end;
+                            PrimaryButton {
+                                text: @tr("应用并保存");
+                                icon: @image-url("../assets/icons/save-line.svg");
+                                clicked => {
+                                    root.auto_saved(root.selected_name, root.edit_source,
+                                        root.edit_min_temp, root.edit_max_temp,
+                                        root.edit_min_speed, root.edit_max_speed,
+                                        root.edit_auto_step, root.edit_auto_deadband);
+                                }
+                            }
+                        }
+                    }
+
+                    // 6. Trigger 触发阶跃
+                    if root.edit_kind == "trigger" : VerticalLayout {
+                        spacing: 8px;
+                        ParamSlider { label: @tr("回落温度"); value <=> root.edit_min_temp; minimum: 20; maximum: 85; unit: " °C"; }
+                        ParamSlider { label: @tr("触发温度"); value <=> root.edit_max_temp; minimum: 30; maximum: 105; unit: " °C"; }
+                        ParamSlider { label: @tr("空闲转速"); value <=> root.edit_min_speed; minimum: 0; maximum: 100; unit: "%"; }
+                        ParamSlider { label: @tr("触发转速"); value <=> root.edit_max_speed; minimum: 0; maximum: 100; unit: "%"; }
+                        HorizontalLayout {
+                            alignment: end;
+                            PrimaryButton {
+                                text: @tr("应用并保存");
+                                icon: @image-url("../assets/icons/save-line.svg");
+                                clicked => {
+                                    root.trigger_saved(root.selected_name, root.edit_source,
+                                        root.edit_min_temp, root.edit_max_temp,
+                                        root.edit_min_speed, root.edit_max_speed);
+                                }
+                            }
+                        }
+                    }
+
+                    // 7. Mix 组合
+                    if root.edit_kind == "mix" : VerticalLayout {
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Text { text: @tr("聚合函数"); color: Theme.text_muted; font-size: Theme.font_small; width: 80px; vertical-alignment: center; }
+                            SecondaryButton { text: "Max"; active: root.edit_mix_function == "max"; clicked => { root.edit_mix_function = "max"; } }
+                            SecondaryButton { text: "Min"; active: root.edit_mix_function == "min"; clicked => { root.edit_mix_function = "min"; } }
+                            SecondaryButton { text: "Average"; active: root.edit_mix_function == "average"; clicked => { root.edit_mix_function = "average"; } }
+                            SecondaryButton { text: "Sum"; active: root.edit_mix_function == "sum"; clicked => { root.edit_mix_function = "sum"; } }
+                            SecondaryButton { text: "Subtract"; active: root.edit_mix_function == "subtract"; clicked => { root.edit_mix_function = "subtract"; } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: center;
+                            Text { text: @tr("参与曲线（逗号分隔）"); color: Theme.text_muted; font-size: Theme.font_small; width: 130px; }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 30px;
+                                background: Theme.bg_sunken;
+                                border-color: Theme.border;
+                                border-width: 1px;
+                                border-radius: Theme.radius_control;
+                                TextInput {
+                                    x: 8px; width: parent.width - 16px; height: 100%;
+                                    text <=> root.edit_mix_curves;
+                                    color: Theme.text; font-size: Theme.font_small;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            PrimaryButton {
+                                text: @tr("应用并保存");
+                                icon: @image-url("../assets/icons/save-line.svg");
+                                clicked => {
+                                    root.mix_saved(root.selected_name, root.edit_mix_function, root.edit_mix_curves);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

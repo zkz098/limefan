@@ -22,8 +22,12 @@
 
 use std::path::PathBuf;
 
-/// 锁的名字。Windows 上是内核对象名，Unix 上是锁文件名的一部分。
+/// 引擎锁的名字。Windows 上是内核对象名，Unix 上是锁文件名的一部分。
 pub const ENGINE_LOCK_NAME: &str = "Global\\LimeFan.Engine";
+/// UI 单实例锁的名字。Windows 上用 `Local\`（按用户会话隔离）。
+pub const UI_LOCK_NAME: &str = "Local\\LimeFan.Ui";
+const ENGINE_UNIX_STEM: &str = "limefan-engine";
+const UI_UNIX_STEM: &str = "limefan-ui";
 
 /// 拿到锁的方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +68,7 @@ impl std::fmt::Debug for EngineLock {
 impl EngineLock {
     /// 尝试成为唯一的引擎。
     pub fn try_acquire() -> Result<Self, LockError> {
-        let (inner, outcome) = imp::acquire()?;
+        let (inner, outcome) = imp::acquire(ENGINE_LOCK_NAME, ENGINE_UNIX_STEM)?;
         Ok(Self { _inner: inner, outcome })
     }
 
@@ -80,13 +84,13 @@ impl EngineLock {
     /// 提示，不能用来做"那我就不加锁了"的决定。
     #[must_use]
     pub fn is_held_by_another() -> bool {
-        imp::is_held_by_another()
+        imp::is_held_by_another(ENGINE_LOCK_NAME, ENGINE_UNIX_STEM)
     }
 
     /// 锁文件/内核对象的位置（诊断用）。
     #[must_use]
     pub fn describe() -> String {
-        imp::describe()
+        imp::describe(ENGINE_LOCK_NAME, ENGINE_UNIX_STEM)
     }
 
     /// 告诉下一位持有者"我是干净退出的"。
@@ -100,7 +104,32 @@ impl EngineLock {
     /// Windows 上这是空操作：命名互斥体的 `WAIT_ABANDONED` 本身就表达了"持有者
     /// 没释放就死了"。Unix 的 `flock` 没有这个语义，所以在锁文件里留一个标记。
     pub fn mark_clean_shutdown(&self) {
-        imp::mark_clean();
+        imp::mark_clean(ENGINE_UNIX_STEM);
+    }
+}
+
+/// UI 单实例锁的持有者。析构即释放。
+pub struct UiLock {
+    _inner: imp::Handle,
+}
+
+impl std::fmt::Debug for UiLock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UiLock").finish()
+    }
+}
+
+impl UiLock {
+    /// 尝试成为当前用户会话中唯一的 UI 实例。
+    pub fn try_acquire() -> Result<Self, LockError> {
+        let (inner, _) = imp::acquire(UI_LOCK_NAME, UI_UNIX_STEM)?;
+        Ok(Self { _inner: inner })
+    }
+
+    /// 现在有没有另一个 UI 实例在运行？
+    #[must_use]
+    pub fn is_held_by_another() -> bool {
+        imp::is_held_by_another(UI_LOCK_NAME, UI_UNIX_STEM)
     }
 }
 
@@ -114,15 +143,11 @@ mod imp {
 
     use super::{LockError, LockOutcome};
 
-    /// 锁文件放在运行时目录下（`XDG_RUNTIME_DIR` 优先）。
-    ///
-    /// 刻意**不**放配置目录：配置目录可能是网络盘 / 需要提权才能写，
-    /// 而锁只是一个临时性的进程间约定。
-    fn lock_path() -> PathBuf {
+    fn lock_path(stem: &str) -> PathBuf {
         if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-            return PathBuf::from(dir).join("limefan-engine.lock");
+            return PathBuf::from(dir).join(format!("{stem}.lock"));
         }
-        std::env::temp_dir().join(format!("limefan-engine-{}.lock", unsafe { libc::getuid() }))
+        std::env::temp_dir().join(format!("{stem}-{}.lock", unsafe { libc::getuid() }))
     }
 
     #[derive(Debug)]
@@ -133,8 +158,8 @@ mod imp {
     /// 干净退出的标记。写在锁文件里。
     const CLEAN: &[u8] = b"clean\n";
 
-    pub fn acquire() -> Result<(Handle, LockOutcome), LockError> {
-        let path = lock_path();
+    pub fn acquire(_win_name: &str, stem: &str) -> Result<(Handle, LockOutcome), LockError> {
+        let path = lock_path(stem);
         // 先看这个文件**存不存在**：不存在 = 第一次跑，不该报"上次崩了"。
         let existed = path.exists();
         let file = OpenOptions::new()
@@ -183,8 +208,8 @@ mod imp {
     }
 
     /// 在锁文件里写下"干净退出"。
-    pub fn mark_clean() {
-        let path = lock_path();
+    pub fn mark_clean(stem: &str) {
+        let path = lock_path(stem);
         // 只在**我们持有锁**的时候才该写；拿不到就不写（说明我们已经不是持有者了）。
         let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
             return;
@@ -200,8 +225,8 @@ mod imp {
         };
     }
 
-    pub fn is_held_by_another() -> bool {
-        let path = lock_path();
+    pub fn is_held_by_another(_win_name: &str, stem: &str) -> bool {
+        let path = lock_path(stem);
         let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else {
             return false;
         };
@@ -215,8 +240,8 @@ mod imp {
         }
     }
 
-    pub fn describe() -> String {
-        lock_path().display().to_string()
+    pub fn describe(_win_name: &str, stem: &str) -> String {
+        lock_path(stem).display().to_string()
     }
 }
 
@@ -227,7 +252,7 @@ mod imp {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
-    use super::{ENGINE_LOCK_NAME, LockError, LockOutcome};
+    use super::{LockError, LockOutcome};
 
     pub struct Handle {
         mutex: HANDLE,
@@ -255,8 +280,8 @@ mod imp {
         name.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub fn acquire() -> Result<(Handle, LockOutcome), LockError> {
-        let name = wide(ENGINE_LOCK_NAME);
+    pub fn acquire(win_name: &str, _stem: &str) -> Result<(Handle, LockOutcome), LockError> {
+        let name = wide(win_name);
         // 第二个参数 FALSE：我们不要求初始所有权，而是显式 Wait 一次 ——
         // 这样才能区分 WAIT_OBJECT_0（我们是第一个）和 WAIT_ABANDONED（上一位
         // 异常退出）。
@@ -281,8 +306,8 @@ mod imp {
         }
     }
 
-    pub fn is_held_by_another() -> bool {
-        let name = wide(ENGINE_LOCK_NAME);
+    pub fn is_held_by_another(win_name: &str, _stem: &str) -> bool {
+        let name = wide(win_name);
         // OpenMutexW 只打开已存在的对象；打开不到说明没人创建过。
         // 但"存在"不等于"被持有"，所以这里仍然用一次非阻塞 Wait 来判断 ——
         // 拿到就立刻放掉。
@@ -311,14 +336,14 @@ mod imp {
         held
     }
 
-    pub fn describe() -> String {
-        ENGINE_LOCK_NAME.to_string()
+    pub fn describe(win_name: &str, _stem: &str) -> String {
+        win_name.to_string()
     }
 
     /// 空操作：命名互斥体的 `WAIT_ABANDONED` 本身就表达了"持有者没释放就死了"。
     /// 正常退出走 `ReleaseMutex`（在 `Handle::drop` 里），于是下一位拿到的是
     /// `WAIT_OBJECT_0` 而不是 `WAIT_ABANDONED`。
-    pub fn mark_clean() {}
+    pub fn mark_clean(_stem: &str) {}
 }
 
 /// 其它平台（理论上不会有）：退化成一个永远可获取的锁，并让调用方知道。
@@ -341,19 +366,19 @@ mod imp {
         "（本平台无实现）".to_string()
     }
 
-    pub fn mark_clean() {}
+    pub fn mark_clean(_stem: &str) {}
 }
 
 /// 诊断用：锁的位置。
 #[must_use]
 pub fn describe_location() -> String {
-    imp::describe()
+    imp::describe(ENGINE_LOCK_NAME, ENGINE_UNIX_STEM)
 }
 
 /// 锁文件路径（Unix 诊断用；Windows 上是互斥体名）。
 #[must_use]
 pub fn location() -> Option<PathBuf> {
-    cfg!(unix).then(|| PathBuf::from(imp::describe()))
+    cfg!(unix).then(|| PathBuf::from(imp::describe(ENGINE_LOCK_NAME, ENGINE_UNIX_STEM)))
 }
 
 #[cfg(test)]
@@ -396,5 +421,14 @@ mod tests {
     #[test]
     fn location_is_reported_for_diagnostics() {
         assert!(!describe_location().is_empty());
+    }
+
+    #[test]
+    fn the_ui_lock_enforces_single_instance() {
+        let first = UiLock::try_acquire().expect("第一个 UI 应当拿到锁");
+        assert!(UiLock::is_held_by_another());
+        assert!(matches!(UiLock::try_acquire(), Err(LockError::AlreadyRunning)));
+        drop(first);
+        assert!(!UiLock::is_held_by_another());
     }
 }

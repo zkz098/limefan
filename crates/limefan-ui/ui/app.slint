@@ -1,309 +1,101 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// limefan 主窗口。
-//
-// 架构参考 limedl：左侧栏导航 + 顶栏状态 + 内容工作区 + 底部状态栏。
-// 取值全部走 Theme 调色板，引入 RemixIcon 矢量图标库。
-// 支持全部 7 种 FanControl 曲线（线性、图形、定速、同步、自动、触发、组合）的可视化与增删改。
+// limefan 主窗口：左侧栏导航 + 顶栏状态 + 模块化工作区 + 模态对话框。
 
-import { ScrollView, Slider } from "std-widgets.slint";
 import { Theme, ColorModePref } from "theme.slint";
-import { CurveEditor, CurvePoint } from "curve_editor.slint";
-import { ControlRow, SensorRow, CurveRow, Notice } from "types.slint";
-import {
-    RiIcon, PrimaryButton, SecondaryButton, DangerButton, IconButton,
-    CategoryButton, TabButton, ToggleSwitch, CheckBox, Badge, Card,
-    SectionTitle, Metric, ProgressBar, SearchInput, Banner, EmptyState, StatPill,
-} from "components.slint";
+import { CurvePoint } from "types.slint";
+import { ControlRow, SensorRow, CurveRow, Notice, ProfileRow, CalibrationBanner } from "types.slint";
+import { RiIcon, PrimaryButton, IconButton, NavItem, Badge, Card, StatPill } from "components.slint";
+import { ControlsPage } from "pages/controls_page.slint";
+import { CurvesPage } from "pages/curves_page.slint";
+import { SensorsPage } from "pages/sensors_page.slint";
+import { SettingsPage } from "pages/settings_page.slint";
+import { NewCurveDialog } from "dialogs/new_curve_dialog.slint";
 
-export { Theme, ColorModePref, CurvePoint, ControlRow, SensorRow, CurveRow, Notice }
+export { Theme, ColorModePref, CurvePoint, ControlRow, SensorRow, CurveRow, Notice, ProfileRow, CalibrationBanner }
 
-/// 单个风扇控制点的卡片。
-component ControlCard inherits Card {
-    in property <ControlRow> info;
-    callback toggled();
-    callback manual(float);
-    callback restore();
-    callback edit_curve();
+/// 系统托盘图标与右键菜单。
+export component TrayIcon inherits SystemTrayIcon {
+    in property <string> status_tooltip: @tr("limefan · 风扇控制");
+    callback show_requested();
+    callback restore_all_requested();
+    callback quit_requested();
 
-    background: root.info.enabled ? Theme.bg_surface : Theme.bg_surface.with-alpha(0.65);
-    border-color: root.info.enabled
-        ? (root.info.manual ? Theme.warning.with-alpha(0.4) : Theme.border)
-        : Theme.border;
+    icon: @image-url("assets/icons/windy-fill.svg");
+    title: root.status_tooltip;
 
-    VerticalLayout {
-        padding: 14px;
-        spacing: 12px;
-
-        // ---- 首行：风扇图标、名称、状态徽章与开关 ----
-        HorizontalLayout {
-            spacing: 10px;
-            alignment: center;
-
-            // 风扇状态图标
-            Rectangle {
-                width: 34px;
-                height: 34px;
-                border-radius: 8px;
-                background: !root.info.enabled ? Theme.bg_sunken
-                    : (root.info.manual ? Theme.warning_soft
-                    : (root.info.external_override ? Theme.danger_soft : Theme.accent_soft));
-                animate background { duration: 150ms; }
-
-                Image {
-                    source: @image-url("assets/icons/windy-line.svg");
-                    colorize: !root.info.enabled ? Theme.text_faint
-                        : (root.info.manual ? Theme.warning
-                        : (root.info.external_override ? Theme.danger : Theme.accent));
-                    width: 18px;
-                    height: 18px;
-                    image-fit: contain;
-                }
-            }
-
-            // 名称与 ID
-            VerticalLayout {
-                spacing: 2px;
-                alignment: center;
-                Text {
-                    text: root.info.name;
-                    color: root.info.enabled ? Theme.text : Theme.text_muted;
-                    font-size: 14px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: root.info.id;
-                    color: Theme.text_faint;
-                    font-size: 10px;
-                    font-family: Theme.font_mono;
-                }
-            }
-
-            // 状态徽章
-            Badge {
-                text: root.info.status_text;
-                tone: root.info.status_tone;
-                show_dot: true;
-            }
-
-            // 关联曲线徽章
-            if root.info.curve != "" : Badge {
-                text: root.info.curve;
-                tone: "neutral";
-                icon: @image-url("assets/icons/line-chart-line.svg");
-            }
-
-            Rectangle { horizontal-stretch: 1; }
-
-            // 快捷操作
-            if root.info.manual : SecondaryButton {
-                text: "交还固件";
-                icon: @image-url("assets/icons/restart-line.svg");
-                clicked => { root.restore(); }
-            }
-
-            SecondaryButton {
-                text: "改曲线";
-                icon: @image-url("assets/icons/line-chart-line.svg");
-                enabled: root.info.curve != "";
-                clicked => { root.edit_curve(); }
-            }
-
-            // 启闭总开关
-            ToggleSwitch {
-                checked: root.info.enabled;
-                toggled => { root.toggled(); }
-            }
+    Menu {
+        MenuItem {
+            title: @tr("显示主窗口");
+            activated => { root.show_requested(); }
         }
-
-        // ---- 次行：实时仪表盘（进度条 + 核心读数） ----
-        VerticalLayout {
-            spacing: 8px;
-
-            // 视觉百分比指示条
-            ProgressBar {
-                progress: root.info.command < 0.0 ? 0.0 : root.info.command;
-                fill_color: !root.info.enabled ? Theme.text_faint
-                    : (root.info.manual ? Theme.warning : Theme.accent);
-                bar_height: 5px;
-            }
-
-            HorizontalLayout {
-                spacing: 16px;
-
-                Metric {
-                    label: "目标指令";
-                    value: root.info.command < 0 ? "—" : round(root.info.command) + "%";
-                    unit: "";
-                    icon: @image-url("assets/icons/dashboard-3-line.svg");
-                    value_color: root.info.enabled ? Theme.text : Theme.text_muted;
-                }
-                Metric {
-                    label: "硬件反馈";
-                    value: root.info.hardware < 0 ? "—" : round(root.info.hardware) + "%";
-                    unit: "";
-                    icon: @image-url("assets/icons/cpu-line.svg");
-                    value_color: root.info.external_override ? Theme.warning
-                        : (root.info.enabled ? Theme.text : Theme.text_muted);
-                }
-                Metric {
-                    label: "实测转速";
-                    value: root.info.rpm < 0 ? "—" : round(root.info.rpm) + "";
-                    unit: "RPM";
-                    icon: @image-url("assets/icons/speed-up-line.svg");
-                    value_color: root.info.enabled ? (root.info.rpm > 2000 ? Theme.warning : Theme.accent) : Theme.text_muted;
-                }
-
-                Rectangle { horizontal-stretch: 1; }
-            }
+        MenuItem {
+            title: @tr("全部交还固件");
+            activated => { root.restore_all_requested(); }
         }
-
-        // ---- 手动测试调节面板（仅手动模式展开） ----
-        if root.info.manual : Rectangle {
-            background: Theme.bg_sunken;
-            border-radius: Theme.radius_control;
-            border-color: Theme.border;
-            border-width: 1px;
-            height: 40px;
-
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 10px;
-                alignment: center;
-
-                Image {
-                    source: @image-url("assets/icons/equalizer-line.svg");
-                    colorize: Theme.warning;
-                    width: 15px;
-                    height: 15px;
-                    image-fit: contain;
-                }
-
-                Text {
-                    text: "手动调速";
-                    color: Theme.text_muted;
-                    font-size: Theme.font_small;
-                    vertical-alignment: center;
-                }
-
-                Slider {
-                    horizontal-stretch: 1;
-                    minimum: 0;
-                    maximum: 100;
-                    value: root.info.manual_percent;
-                    changed => { root.manual(self.value); }
-                }
-
-                Text {
-                    text: round(root.info.manual_percent) + "%";
-                    color: Theme.warning;
-                    font-family: Theme.font_mono;
-                    font-size: Theme.font_body;
-                    font-weight: 700;
-                    width: 44px;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                }
-
-                // 预设转速快捷按钮
-                IconButton {
-                    text: "0%";
-                    hover_color: Theme.bg_surface;
-                    clicked => { root.manual(0.0); }
-                }
-                IconButton {
-                    text: "50%";
-                    hover_color: Theme.bg_surface;
-                    clicked => { root.manual(50.0); }
-                }
-                IconButton {
-                    text: "100%";
-                    hover_color: Theme.bg_surface;
-                    clicked => { root.manual(100.0); }
-                }
-            }
+        MenuSeparator {}
+        MenuItem {
+            title: @tr("退出界面");
+            activated => { root.quit_requested(); }
         }
     }
 }
 
 export component MainWindow inherits Window {
-    title: "limefan - Fan Control";
-    min-width: 960px;
-    min-height: 640px;
+    title: @tr("limefan · 风扇控制");
+    icon: @image-url("assets/icons/windy-fill.svg");
     preferred-width: 1080px;
-    preferred-height: 720px;
+    preferred-height: 700px;
+    min-width: 820px;
+    min-height: 540px;
     background: Theme.bg_window;
-    default-font-size: Theme.font_body;
 
-    // ------------------------------------------------------------ 状态属性
-    in property <bool> connected: false;
-    in property <string> backend: "";
-    in property <string> version: "";
-    in property <int> ticks: 0;
-    in property <string> profile: "";
-    in property <string> calibrating: "";
+    // ---- 引擎状态 ----
+    in-out property <bool> connected: false;
+    in-out property <string> backend: "";
+    in-out property <string> version: "";
+    in-out property <int> ticks: 0;
+    in-out property <string> profile: "";
+    in-out property <CalibrationBanner> calibration: { active: false };
 
-    in property <[ControlRow]> controls;
-    in property <[SensorRow]> sensors;
-    in property <[CurveRow]> curves;
-    in property <[Notice]> notices;
+    // ---- 数据模型 ----
+    in-out property <[ControlRow]> controls;
+    in-out property <[SensorRow]> sensors;
+    in-out property <[CurveRow]> curves;
+    in-out property <[Notice]> notices;
+    in-out property <[ProfileRow]> profiles;
+    in-out property <CurveRow> active_curve;
 
-    // 曲线编辑器状态
+    // ---- 曲线编辑器状态 ----
     in-out property <string> curve_name: "";
-    in property <[CurvePoint]> curve_points;
-    in property <string> curve_path: "";
-    in property <float> curve_input: -1.0;
-    in property <float> curve_output: -1.0;
-    in property <float> curve_temp_min: 20.0;
-    in property <float> curve_temp_max: 100.0;
-    in-out property <length> editor_width: 0px;
-    in-out property <length> editor_height: 0px;
+    in-out property <[CurvePoint]> curve_points;
+    in-out property <string> curve_path: "";
+    in-out property <float> curve_input: -1.0;
+    in-out property <float> curve_output: -1.0;
+    in-out property <float> curve_temp_min: 20.0;
+    in-out property <float> curve_temp_max: 100.0;
+    in-out property <bool> curve_dirty: false;
+    in-out property <length> editor_width: 560px;
+    in-out property <length> editor_height: 260px;
 
-    // 当前选中曲线的本地可编辑属性
-    in-out property <string> edit_kind: "linear";
-    in-out property <string> edit_source: "/amdcpu/0/temperature/0";
-    in-out property <float> edit_min_temp: 35.0;
-    in-out property <float> edit_max_temp: 75.0;
-    in-out property <float> edit_min_speed: 30.0;
-    in-out property <float> edit_max_speed: 85.0;
-    in-out property <float> edit_flat_speed: 50.0;
-    in-out property <string> edit_sync_control: "cpu_fan";
-    in-out property <float> edit_sync_offset: 0.0;
-    in-out property <bool> edit_sync_proportional: false;
-    in-out property <float> edit_auto_step: 2.0;
-    in-out property <float> edit_auto_deadband: 3.0;
-    in-out property <string> edit_mix_function: "max";
-    in-out property <string> edit_mix_curves: "";
-
-    // 新建曲线对话框状态
-    in-out property <bool> show_new_curve_dialog: false;
-    in-out property <string> new_curve_name: "新曲线";
-    in-out property <string> new_curve_kind: "linear";
-    in-out property <string> new_curve_source: "/amdcpu/0/temperature/0";
-
-    // 页面与过滤状态
+    // ---- 界面交互状态 ----
     in-out property <int> page: 0; // 0: 控制点, 1: 曲线, 2: 传感器, 3: 设置
     in-out property <bool> only_enabled: false;
-    in-out property <int> sensor_kind_filter: 0; // 0: 全部, 1: 温度, 2: 转速, 3: 控制
+    in-out property <bool> minimize_to_tray: true;
+    in-out property <string> language: "zh-CN";
     in-out property <string> sensor_search: "";
+    in-out property <bool> show_new_curve_dialog: false;
 
-    // ------------------------------------------------------------ 回调声明
-    callback refresh();
+    // ---- 回调 ----
     callback control_toggled(string, bool);
     callback control_manual(string, float);
     callback control_restore(string);
+    callback restore_all();
+
     callback curve_selected(string);
     callback curve_point_moved(int, float, float);
     callback curve_point_added(float, float);
     callback curve_point_removed(int);
     callback curve_saved();
-    callback calibration_requested(string, bool);
-    callback calibration_cancelled();
-    callback theme_changed(int);
-    callback connect_requested();
-
-    // 曲线增删与多类型配置回调
     callback curve_created(string, string, string);
     callback curve_deleted(string);
     callback curve_saved_linear(string, string, float, float, float, float);
@@ -312,21 +104,32 @@ export component MainWindow inherits Window {
     callback curve_saved_auto(string, string, float, float, float, float, float, float);
     callback curve_saved_trigger(string, string, float, float, float, float);
     callback curve_saved_mix(string, string, string);
+    callback editor_resized(length, length);
 
-    // ------------------------------------------------------------ 布局架构
-    // ------------------------------------------------------------ 布局架构
+    callback sensor_search_changed(string);
+
+    callback calibration_requested(string, bool);
+    callback calibration_cancelled();
+
+    callback profile_loaded(string);
+    callback profile_saved(string);
+
+    callback theme_changed(int);
+    callback language_changed(string);
+    callback connect_requested();
+    callback shutdown_requested();
+    callback refresh();
+
     HorizontalLayout {
         width: 100%;
         height: 100%;
 
-        // ======================================================== 左侧导航栏
+        // ======================================================== 左侧边栏
         Rectangle {
-            width: 216px;
+            width: 210px;
             background: Theme.bg_chrome;
-            border-color: Theme.border;
-            border-width: 0px;
 
-            // 侧栏右侧分割线
+            // 右侧分隔线
             Rectangle {
                 x: parent.width - 1px;
                 y: 0;
@@ -337,12 +140,12 @@ export component MainWindow inherits Window {
 
             VerticalLayout {
                 padding: 14px;
-                spacing: 6px;
+                spacing: 8px;
 
-                // ---- 项目 Logo 与品牌 ----
+                // Logo
                 HorizontalLayout {
                     spacing: 10px;
-                    padding-bottom: 12px;
+                    padding-bottom: 8px;
                     alignment: start;
 
                     Rectangle {
@@ -351,12 +154,10 @@ export component MainWindow inherits Window {
                         border-radius: 8px;
                         background: Theme.accent;
 
-                        Image {
-                            source: @image-url("assets/icons/windy-fill.svg");
-                            colorize: Theme.text_on_accent;
-                            width: 18px;
-                            height: 18px;
-                            image-fit: contain;
+                        RiIcon {
+                            icon_source: @image-url("assets/icons/windy-fill.svg");
+                            icon_size: 18px;
+                            icon_color: Theme.text_on_accent;
                         }
                     }
 
@@ -378,75 +179,68 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // ---- 导航列表 ----
-                CategoryButton {
-                    title: "控制点";
+                // 导航项
+                NavItem {
+                    title: @tr("控制点");
                     icon_source: @image-url("assets/icons/windy-line.svg");
                     count_text: root.controls.length + "";
                     active: root.page == 0;
                     clicked => { root.page = 0; }
                 }
-
-                CategoryButton {
-                    title: "风扇曲线";
+                NavItem {
+                    title: @tr("风扇曲线");
                     icon_source: @image-url("assets/icons/line-chart-line.svg");
                     count_text: root.curves.length + "";
                     active: root.page == 1;
                     clicked => { root.page = 1; }
                 }
-
-                CategoryButton {
-                    title: "传感器监控";
+                NavItem {
+                    title: @tr("传感器监控");
                     icon_source: @image-url("assets/icons/cpu-line.svg");
                     count_text: root.sensors.length + "";
                     active: root.page == 2;
                     clicked => { root.page = 2; }
                 }
-
-                CategoryButton {
-                    title: "系统设置";
+                NavItem {
+                    title: @tr("系统设置");
                     icon_source: @image-url("assets/icons/settings-3-line.svg");
-                    count_text: "";
                     active: root.page == 3;
                     clicked => { root.page = 3; }
                 }
 
                 Rectangle { vertical-stretch: 1; }
 
-                // ---- 引擎状态卡片 ----
+                // 服务状态卡片
                 Card {
                     background: Theme.bg_surface;
-                    height: 82px;
 
                     VerticalLayout {
                         padding: 10px;
-                        spacing: 6px;
-                        alignment: space-around;
+                        spacing: 8px;
 
                         HorizontalLayout {
                             alignment: space-between;
                             Text {
-                                text: "特权服务";
+                                text: @tr("特权服务");
                                 color: Theme.text_muted;
                                 font-size: 11px;
                                 font-weight: 600;
+                                vertical-alignment: center;
                             }
                             Badge {
-                                text: root.connected ? "运行中" : "未启动";
+                                text: root.connected ? @tr("运行中") : @tr("未启动");
                                 tone: root.connected ? "success" : "danger";
                                 show_dot: true;
                             }
                         }
 
                         if root.connected : HorizontalLayout {
-                            spacing: 5px;
+                            spacing: 6px;
                             alignment: start;
-                            Image {
-                                source: @image-url("assets/icons/pulse-line.svg");
-                                colorize: Theme.accent;
-                                width: 13px;
-                                height: 13px;
-                                image-fit: contain;
+                            RiIcon {
+                                icon_source: @image-url("assets/icons/pulse-line.svg");
+                                icon_size: 13px;
+                                icon_color: Theme.accent;
                             }
                             Text {
                                 text: root.backend != "" ? root.backend : "PawnIO";
@@ -458,27 +252,24 @@ export component MainWindow inherits Window {
                         }
 
                         if !root.connected : PrimaryButton {
-                            text: "启动引擎";
+                            text: @tr("启动引擎");
                             icon: @image-url("assets/icons/play-line.svg");
                             clicked => { root.connect_requested(); }
                         }
                     }
                 }
 
-                // ---- 侧栏底部工具条 ----
+                // 侧栏底部快捷操作
                 HorizontalLayout {
-                    spacing: 6px;
                     alignment: space-between;
-
                     IconButton {
                         icon: Theme.dark ? @image-url("assets/icons/sun-line.svg") : @image-url("assets/icons/moon-line.svg");
-                        text: Theme.dark ? "浅色" : "深色";
+                        text: Theme.dark ? @tr("浅色") : @tr("深色");
                         clicked => { root.theme_changed(Theme.dark ? 1 : 2); }
                     }
-
                     IconButton {
                         icon: @image-url("assets/icons/refresh-line.svg");
-                        text: "刷新";
+                        text: @tr("刷新");
                         clicked => { root.refresh(); }
                     }
                 }
@@ -489,12 +280,10 @@ export component MainWindow inherits Window {
         VerticalLayout {
             horizontal-stretch: 1;
 
-            // ---- 顶栏工具条 ----
+            // 顶栏
             Rectangle {
                 height: 48px;
                 background: Theme.bg_surface;
-                border-color: Theme.border;
-                border-width: 0px;
 
                 Rectangle {
                     x: 0;
@@ -505,17 +294,17 @@ export component MainWindow inherits Window {
                 }
 
                 HorizontalLayout {
-                    padding-left: 20px;
-                    padding-right: 20px;
-                    spacing: 12px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 10px;
                     alignment: center;
 
                     Text {
-                        text: root.page == 0 ? "控制点管理"
-                            : (root.page == 1 ? "风扇曲线配置"
-                            : (root.page == 2 ? "硬件传感器监控" : "系统与设置"));
+                        text: root.page == 0 ? @tr("控制点管理")
+                            : (root.page == 1 ? @tr("风扇曲线配置")
+                            : (root.page == 2 ? @tr("硬件传感器监控") : @tr("系统与设置")));
                         color: Theme.text;
-                        font-size: 15px;
+                        font-size: Theme.font_title;
                         font-weight: 700;
                         vertical-alignment: center;
                     }
@@ -529,11 +318,11 @@ export component MainWindow inherits Window {
                     if root.connected && root.profile != "" : StatPill {
                         icon: @image-url("assets/icons/save-line.svg");
                         icon_color: Theme.info;
-                        text: "配置档: " + root.profile;
+                        text: root.profile;
                     }
 
-                    if root.calibrating != "" : Badge {
-                        text: "正在校准: " + root.calibrating;
+                    if root.calibration.active : Badge {
+                        text: "正在校准: " + root.calibration.current_percent + "%";
                         tone: "info";
                         icon: @image-url("assets/icons/rocket-line.svg");
                     }
@@ -541,1382 +330,126 @@ export component MainWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
 
                     if !root.connected : Badge {
-                        text: "引擎离线";
+                        text: @tr("引擎离线");
                         tone: "danger";
                         show_dot: true;
                     }
 
                     IconButton {
                         icon: @image-url("assets/icons/refresh-line.svg");
-                        icon_size: 15px;
                         clicked => { root.refresh(); }
                     }
                 }
             }
 
-            // ---- 主工作区 ----
+            // 内容工作区
             Rectangle {
-                background: Theme.bg_window;
                 vertical-stretch: 1;
+                background: Theme.bg_window;
                 clip: true;
 
-                // ======================================== 页面 0：控制点
-                if root.page == 0 : VerticalLayout {
+                if root.page == 0 : ControlsPage {
                     width: 100%;
                     height: 100%;
-                    padding: 16px;
-                    spacing: 12px;
+                    connected: root.connected;
+                    controls: root.controls;
+                    notices: root.notices;
+                    calibration: root.calibration;
+                    only_enabled <=> root.only_enabled;
 
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: center;
-
-                        Text {
-                            text: "风扇与水泵列表 (" + root.controls.length + ")";
-                            color: Theme.text;
-                            font-size: 14px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-
-                        Rectangle { horizontal-stretch: 1; }
-
-                        CheckBox {
-                            text: "只看启用的控制点";
-                            checked: root.only_enabled;
-                            toggled => { root.only_enabled = !root.only_enabled; }
-                        }
+                    control_toggled(id, en) => { root.control_toggled(id, en); }
+                    control_manual(id, pct) => { root.control_manual(id, pct); }
+                    control_restore(id) => { root.control_restore(id); }
+                    control_edit_curve(name) => {
+                        root.page = 1;
+                        root.curve_selected(name);
                     }
-
-                    for notice in root.notices : Banner {
-                        text: notice.text;
-                        tone: notice.tone;
-                    }
-
-                    if root.controls.length == 0 : EmptyState {
-                        vertical-stretch: 1;
-                        icon: @image-url("assets/icons/windy-line.svg");
-                        title: root.connected ? "暂无可用的控制点" : "特权服务未运行";
-                        detail: root.connected
-                            ? "当前配置中没有识别到控制点。可运行 `limefan hardware adopt` 按本机硬件重新生成配置。"
-                            : "控制环由后台 limefan-service 提供。点击下方启动临时服务体验，或安装开机自启。";
-                        action_text: root.connected ? "" : "启动临时引擎";
-                        action => { root.connect_requested(); }
-                    }
-
-                    ScrollView {
-                        vertical-stretch: 1;
-                        VerticalLayout {
-                            spacing: 10px;
-                            padding-bottom: 12px;
-
-                            for entry[i] in root.controls : ControlCard {
-                                visible: !root.only_enabled || entry.enabled;
-                                info: entry;
-                                toggled => { root.control_toggled(entry.id, !entry.enabled); }
-                                manual(value) => { root.control_manual(entry.id, value); }
-                                restore => { root.control_restore(entry.id); }
-                                edit_curve => {
-                                    root.page = 1;
-                                    root.curve_name = entry.curve;
-                                    root.curve_selected(entry.curve);
-                                }
-                            }
-                        }
-                    }
+                    calibration_requested(id, fast) => { root.calibration_requested(id, fast); }
+                    calibration_cancelled => { root.calibration_cancelled(); }
+                    restore_all => { root.restore_all(); }
+                    connect_requested => { root.connect_requested(); }
                 }
 
-                // ======================================== 页面 1：曲线管理与配置
-                if root.page == 1 : VerticalLayout {
+                if root.page == 1 : curves_pg := CurvesPage {
                     width: 100%;
                     height: 100%;
-                    padding: 16px;
-                    spacing: 12px;
+                    curves: root.curves;
+                    active_curve: root.active_curve;
+                    selected_name: root.curve_name;
+                    curve_points: root.curve_points;
+                    curve_path: root.curve_path;
+                    curve_input: root.curve_input;
+                    curve_output: root.curve_output;
+                    curve_temp_min: root.curve_temp_min;
+                    curve_temp_max: root.curve_temp_max;
+                    curve_dirty: root.curve_dirty;
 
-                    // ---- 顶部操作工具栏 ----
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: center;
-
-                        Text {
-                            text: root.curve_name != "" ? root.curve_name : "请选择或新建一条曲线";
-                            color: Theme.text;
-                            font-size: 16px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-
-                        if root.curve_name != "" : Badge {
-                            text: root.edit_kind == "linear" ? "线性曲线 (Linear)"
-                                : (root.edit_kind == "graph" ? "图形曲线 (Graph)"
-                                : (root.edit_kind == "flat" ? "定速常数 (Flat)"
-                                : (root.edit_kind == "sync" ? "同步跟随 (Sync)"
-                                : (root.edit_kind == "auto" ? "自动闭环 (Auto)"
-                                : (root.edit_kind == "trigger" ? "触发阶跃 (Trigger)" : "组合曲线 (Mix)")))));
-                            tone: "accent";
-                        }
-
-                        if root.curve_name != "" && root.edit_source != "" : StatPill {
-                            icon: @image-url("assets/icons/temp-hot-line.svg");
-                            text: "输入源: " + root.edit_source;
-                        }
-
-                        Rectangle { horizontal-stretch: 1; }
-
-                        // 核心操作按钮组：新建 / 删除 / 保存
-                        SecondaryButton {
-                            text: "新建曲线";
-                            icon: @image-url("assets/icons/add-line.svg");
-                            clicked => {
-                                root.new_curve_name = "新曲线 " + (root.curves.length + 1);
-                                root.new_curve_kind = "linear";
-                                root.show_new_curve_dialog = true;
-                            }
-                        }
-
-                        if root.curve_name != "" : DangerButton {
-                            text: "删除";
-                            icon: @image-url("assets/icons/delete-bin-line.svg");
-                            clicked => {
-                                root.curve_deleted(root.curve_name);
-                                root.curve_name = "";
-                            }
-                        }
-
-                        if root.curve_name != "" : PrimaryButton {
-                            text: "保存修改";
-                            icon: @image-url("assets/icons/save-line.svg");
-                            enabled: root.connected;
-                            clicked => {
-                                if root.edit_kind == "graph" {
-                                    root.curve_saved();
-                                } else if root.edit_kind == "linear" {
-                                    root.curve_saved_linear(
-                                        root.curve_name,
-                                        root.edit_source,
-                                        root.edit_min_temp,
-                                        root.edit_max_temp,
-                                        root.edit_min_speed,
-                                        root.edit_max_speed,
-                                    );
-                                } else if root.edit_kind == "flat" {
-                                    root.curve_saved_flat(root.curve_name, root.edit_flat_speed);
-                                } else if root.edit_kind == "sync" {
-                                    root.curve_saved_sync(
-                                        root.curve_name,
-                                        root.edit_sync_control,
-                                        root.edit_sync_offset,
-                                        root.edit_sync_proportional,
-                                    );
-                                } else if root.edit_kind == "auto" {
-                                    root.curve_saved_auto(
-                                        root.curve_name,
-                                        root.edit_source,
-                                        root.edit_min_temp,
-                                        root.edit_max_temp,
-                                        root.edit_min_speed,
-                                        root.edit_max_speed,
-                                        root.edit_auto_step,
-                                        root.edit_auto_deadband,
-                                    );
-                                } else if root.edit_kind == "trigger" {
-                                    root.curve_saved_trigger(
-                                        root.curve_name,
-                                        root.edit_source,
-                                        root.edit_min_temp,
-                                        root.edit_max_temp,
-                                        root.edit_min_speed,
-                                        root.edit_max_speed,
-                                    );
-                                } else if root.edit_kind == "mix" {
-                                    root.curve_saved_mix(
-                                        root.curve_name,
-                                        root.edit_mix_function,
-                                        root.edit_mix_curves,
-                                    );
-                                }
-                            }
-                        }
+                    curve_selected(name) => { root.curve_selected(name); }
+                    new_curve_requested => { root.show_new_curve_dialog = true; }
+                    curve_deleted(name) => { root.curve_deleted(name); }
+                    point_moved(idx, x, y) => { root.curve_point_moved(idx, x, y); }
+                    point_added(x, y) => { root.curve_point_added(x, y); }
+                    point_removed(idx) => { root.curve_point_removed(idx); }
+                    editor_resized(w, h) => {
+                        root.editor_width = w;
+                        root.editor_height = h;
+                        root.editor_resized(w, h);
                     }
-
-                    // ---- 曲线切换 Tab 栏 ----
-                    ScrollView {
-                        height: 38px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-
-                            for curve in root.curves : TabButton {
-                                text: curve.name;
-                                icon: curve.kind == "linear" ? @image-url("assets/icons/temp-hot-line.svg")
-                                    : (curve.kind == "flat" ? @image-url("assets/icons/speed-up-line.svg")
-                                    : (curve.kind == "sync" ? @image-url("assets/icons/restart-line.svg")
-                                    : (curve.kind == "auto" ? @image-url("assets/icons/pulse-line.svg")
-                                    : (curve.kind == "trigger" ? @image-url("assets/icons/rocket-line.svg")
-                                    : (curve.kind == "mix" ? @image-url("assets/icons/equalizer-line.svg")
-                                    : @image-url("assets/icons/line-chart-line.svg"))))));
-                                active: curve.name == root.curve_name;
-                                clicked => {
-                                    root.curve_name = curve.name;
-                                    root.curve_selected(curve.name);
-                                    root.edit_kind = curve.kind;
-                                    root.edit_source = curve.source;
-                                    root.edit_min_temp = curve.min_temp;
-                                    root.edit_max_temp = curve.max_temp;
-                                    root.edit_min_speed = curve.min_speed;
-                                    root.edit_max_speed = curve.max_speed;
-                                    root.edit_flat_speed = curve.flat_speed;
-                                    root.edit_sync_control = curve.sync_control;
-                                    root.edit_sync_offset = curve.sync_offset;
-                                    root.edit_sync_proportional = curve.sync_proportional;
-                                    root.edit_auto_step = curve.auto_step;
-                                    root.edit_auto_deadband = curve.auto_deadband;
-                                    root.edit_mix_function = curve.mix_function;
-                                    root.edit_mix_curves = curve.mix_curves;
-                                }
-                            }
-                        }
-                    }
-
-                    if root.curve_name == "" : EmptyState {
-                        vertical-stretch: 1;
-                        icon: @image-url("assets/icons/line-chart-line.svg");
-                        title: "当前没有选中的风扇曲线";
-                        detail: "可点击上方曲线标签进行配置，或点击「新建曲线」创建新的调速方案。";
-                        action_text: "新建第一条曲线";
-                        action => {
-                            root.new_curve_name = "我的曲线";
-                            root.new_curve_kind = "linear";
-                            root.show_new_curve_dialog = true;
-                        }
-                    }
-
-                    // ---- 核心工作区：图形画布预览 + 专属参数交互面板 ----
-                    if root.curve_name != "" : ScrollView {
-                        vertical-stretch: 1;
-
-                        VerticalLayout {
-                            spacing: 12px;
-                            padding-bottom: 16px;
-
-                            // 视觉画布预览（支持 Graph, Linear, Flat, Trigger, Auto 的真实曲线线型渲染）
-                            if root.edit_kind != "mix" && root.edit_kind != "sync" : CurveEditor {
-                                height: 230px;
-                                points: root.curve_points;
-                                curve_path: root.curve_path;
-                                input_position: root.curve_input;
-                                output_position: root.curve_output;
-                                temp_min: root.curve_temp_min;
-                                temp_max: root.curve_temp_max;
-                                resized(w, h) => {
-                                    root.editor_width = w;
-                                    root.editor_height = h;
-                                }
-                                point_moved(i, x, y) => { root.curve_point_moved(i, x, y); }
-                                point_added(x, y) => { root.curve_point_added(x, y); }
-                                point_removed(i) => { root.curve_point_removed(i); }
-                            }
-
-                            // 各类曲线的专属参数配置卡片
-                            Card {
-                                VerticalLayout {
-                                    padding: 16px;
-                                    spacing: 14px;
-
-
-                                // ==================================== 1. 线性曲线 (Linear)
-                                if root.edit_kind == "linear" : VerticalLayout {
-                                    spacing: 12px;
-                                    Text {
-                                        text: "线性调速区间参数";
-                                        color: Theme.text;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 20px;
-
-                                        VerticalLayout {
-                                            spacing: 10px;
-                                            horizontal-stretch: 1;
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "最低温度"; color: Theme.text_muted; font-size: Theme.font_small; width: 68px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 20;
-                                                    maximum: 60;
-                                                    value: root.edit_min_temp;
-                                                    changed => { root.edit_min_temp = self.value; }
-                                                }
-                                                Text { text: round(root.edit_min_temp) + "°C"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "最高温度"; color: Theme.text_muted; font-size: Theme.font_small; width: 68px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 50;
-                                                    maximum: 100;
-                                                    value: root.edit_max_temp;
-                                                    changed => { root.edit_max_temp = self.value; }
-                                                }
-                                                Text { text: round(root.edit_max_temp) + "°C"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-                                        }
-
-                                        VerticalLayout {
-                                            spacing: 10px;
-                                            horizontal-stretch: 1;
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "最低转速"; color: Theme.text_muted; font-size: Theme.font_small; width: 68px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 0;
-                                                    maximum: 100;
-                                                    value: root.edit_min_speed;
-                                                    changed => { root.edit_min_speed = self.value; }
-                                                }
-                                                Text { text: round(root.edit_min_speed) + "%"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "最高转速"; color: Theme.text_muted; font-size: Theme.font_small; width: 68px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 0;
-                                                    maximum: 100;
-                                                    value: root.edit_max_speed;
-                                                    changed => { root.edit_max_speed = self.value; }
-                                                }
-                                                Text { text: round(root.edit_max_speed) + "%"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // ==================================== 2. 定速常数 (Flat)
-                                if root.edit_kind == "flat" : VerticalLayout {
-                                    spacing: 12px;
-                                    Text {
-                                        text: "固定转速参数";
-                                        color: Theme.text;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 12px;
-                                        alignment: center;
-
-                                        Text { text: "固定输出占空比"; color: Theme.text_muted; font-size: Theme.font_small; vertical-alignment: center; }
-
-                                        Slider {
-                                            horizontal-stretch: 1;
-                                            minimum: 0;
-                                            maximum: 100;
-                                            value: root.edit_flat_speed;
-                                            changed => { root.edit_flat_speed = self.value; }
-                                        }
-
-                                        Text {
-                                            text: round(root.edit_flat_speed) + "%";
-                                            color: Theme.accent;
-                                            font-family: Theme.font_mono;
-                                            font-size: 16px;
-                                            font-weight: 700;
-                                            width: 50px;
-                                            horizontal-alignment: right;
-                                            vertical-alignment: center;
-                                        }
-
-                                        IconButton { text: "0%"; clicked => { root.edit_flat_speed = 0.0; } }
-                                        IconButton { text: "30%"; clicked => { root.edit_flat_speed = 30.0; } }
-                                        IconButton { text: "50%"; clicked => { root.edit_flat_speed = 50.0; } }
-                                        IconButton { text: "75%"; clicked => { root.edit_flat_speed = 75.0; } }
-                                        IconButton { text: "100%"; clicked => { root.edit_flat_speed = 100.0; } }
-                                    }
-                                }
-
-                                // ==================================== 3. 同步跟随 (Sync)
-                                if root.edit_kind == "sync" : VerticalLayout {
-                                    spacing: 12px;
-                                    Text {
-                                        text: "风扇同步跟随参数";
-                                        color: Theme.text;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 16px;
-                                        alignment: center;
-
-                                        Text { text: "跟随目标控制点 ID"; color: Theme.text_muted; font-size: Theme.font_small; vertical-alignment: center; }
-
-                                        Rectangle {
-                                            background: Theme.bg_sunken;
-                                            border-color: Theme.border;
-                                            border-width: 1px;
-                                            border-radius: Theme.radius_control;
-                                            height: 32px;
-                                            width: 220px;
-                                            TextInput {
-                                                x: 8px;
-                                                width: parent.width - 16px;
-                                                height: 100%;
-                                                text <=> root.edit_sync_control;
-                                                color: Theme.text;
-                                                font-size: Theme.font_small;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-
-                                        Rectangle { horizontal-stretch: 1; }
-
-                                        CheckBox {
-                                            text: "比例偏移 (如 -10%)";
-                                            checked: root.edit_sync_proportional;
-                                            toggled => { root.edit_sync_proportional = !root.edit_sync_proportional; }
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 12px;
-                                        alignment: center;
-
-                                        Text { text: "偏移幅度 (Offset)"; color: Theme.text_muted; font-size: Theme.font_small; width: 120px; vertical-alignment: center; }
-
-                                        Slider {
-                                            horizontal-stretch: 1;
-                                            minimum: -50;
-                                            maximum: 50;
-                                            value: root.edit_sync_offset;
-                                            changed => { root.edit_sync_offset = self.value; }
-                                        }
-
-                                        Text {
-                                            text: (root.edit_sync_offset >= 0.0 ? "+" : "") + round(root.edit_sync_offset) + (root.edit_sync_proportional ? "%" : "%");
-                                            color: Theme.accent;
-                                            font-family: Theme.font_mono;
-                                            font-size: Theme.font_body;
-                                            font-weight: 600;
-                                            width: 50px;
-                                            horizontal-alignment: right;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-
-                                // ==================================== 4. 自动闭环 (Auto)
-                                if root.edit_kind == "auto" : VerticalLayout {
-                                    spacing: 12px;
-                                    Text {
-                                        text: "闭环自适应温度跟踪参数 (FanControl 核心特性)";
-                                        color: Theme.text;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 20px;
-
-                                        VerticalLayout {
-                                            spacing: 10px;
-                                            horizontal-stretch: 1;
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "待机目标温度"; color: Theme.text_muted; font-size: Theme.font_small; width: 84px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 25;
-                                                    maximum: 55;
-                                                    value: root.edit_min_temp;
-                                                    changed => { root.edit_min_temp = self.value; }
-                                                }
-                                                Text { text: round(root.edit_min_temp) + "°C"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "负载目标温度"; color: Theme.text_muted; font-size: Theme.font_small; width: 84px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 55;
-                                                    maximum: 95;
-                                                    value: root.edit_max_temp;
-                                                    changed => { root.edit_max_temp = self.value; }
-                                                }
-                                                Text { text: round(root.edit_max_temp) + "°C"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-                                        }
-
-                                        VerticalLayout {
-                                            spacing: 10px;
-                                            horizontal-stretch: 1;
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "调节步长 (Step)"; color: Theme.text_muted; font-size: Theme.font_small; width: 84px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 1;
-                                                    maximum: 10;
-                                                    value: root.edit_auto_step;
-                                                    changed => { root.edit_auto_step = self.value; }
-                                                }
-                                                Text { text: round(root.edit_auto_step) + "%"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "温度死区 (Deadband)"; color: Theme.text_muted; font-size: Theme.font_small; width: 84px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 1;
-                                                    maximum: 8;
-                                                    value: root.edit_auto_deadband;
-                                                    changed => { root.edit_auto_deadband = self.value; }
-                                                }
-                                                Text { text: round(root.edit_auto_deadband) + "°C"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // ==================================== 5. 触发阶跃 (Trigger)
-                                if root.edit_kind == "trigger" : VerticalLayout {
-                                    spacing: 12px;
-                                    Text {
-                                        text: "触发阶跃升温参数";
-                                        color: Theme.text;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 20px;
-
-                                        VerticalLayout {
-                                            spacing: 10px;
-                                            horizontal-stretch: 1;
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "恢复怠速温度"; color: Theme.text_muted; font-size: Theme.font_small; width: 84px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 25;
-                                                    maximum: 60;
-                                                    value: root.edit_min_temp;
-                                                    changed => { root.edit_min_temp = self.value; }
-                                                }
-                                                Text { text: round(root.edit_min_temp) + "°C"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "触发高转温度"; color: Theme.text_muted; font-size: Theme.font_small; width: 84px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 50;
-                                                    maximum: 95;
-                                                    value: root.edit_max_temp;
-                                                    changed => { root.edit_max_temp = self.value; }
-                                                }
-                                                Text { text: round(root.edit_max_temp) + "°C"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-                                        }
-
-                                        VerticalLayout {
-                                            spacing: 10px;
-                                            horizontal-stretch: 1;
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "怠速转速"; color: Theme.text_muted; font-size: Theme.font_small; width: 68px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 0;
-                                                    maximum: 100;
-                                                    value: root.edit_min_speed;
-                                                    changed => { root.edit_min_speed = self.value; }
-                                                }
-                                                Text { text: round(root.edit_min_speed) + "%"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-
-                                            HorizontalLayout {
-                                                spacing: 10px;
-                                                Text { text: "高转转速"; color: Theme.text_muted; font-size: Theme.font_small; width: 68px; vertical-alignment: center; }
-                                                Slider {
-                                                    horizontal-stretch: 1;
-                                                    minimum: 0;
-                                                    maximum: 100;
-                                                    value: root.edit_max_speed;
-                                                    changed => { root.edit_max_speed = self.value; }
-                                                }
-                                                Text { text: round(root.edit_max_speed) + "%"; color: Theme.accent; font-family: Theme.font_mono; font-size: Theme.font_body; font-weight: 600; width: 44px; horizontal-alignment: right; vertical-alignment: center; }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // ==================================== 6. 组合混合 (Mix)
-                                if root.edit_kind == "mix" : VerticalLayout {
-                                    spacing: 12px;
-                                    Text {
-                                        text: "多曲线混合聚合参数";
-                                        color: Theme.text;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 12px;
-                                        alignment: start;
-
-                                        Text { text: "混合算法:"; color: Theme.text_muted; font-size: Theme.font_small; vertical-alignment: center; }
-
-                                        SecondaryButton {
-                                            text: "最大值 (Max)";
-                                            active: root.edit_mix_function == "max";
-                                            clicked => { root.edit_mix_function = "max"; }
-                                        }
-                                        SecondaryButton {
-                                            text: "最小值 (Min)";
-                                            active: root.edit_mix_function == "min";
-                                            clicked => { root.edit_mix_function = "min"; }
-                                        }
-                                        SecondaryButton {
-                                            text: "平均值 (Avg)";
-                                            active: root.edit_mix_function == "average";
-                                            clicked => { root.edit_mix_function = "average"; }
-                                        }
-                                        SecondaryButton {
-                                            text: "求和 (Sum)";
-                                            active: root.edit_mix_function == "sum";
-                                            clicked => { root.edit_mix_function = "sum"; }
-                                        }
-                                        SecondaryButton {
-                                            text: "差值 (Sub)";
-                                            active: root.edit_mix_function == "subtract";
-                                            clicked => { root.edit_mix_function = "subtract"; }
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 12px;
-                                        alignment: center;
-
-                                        Text { text: "参与混合的曲线 (用逗号分隔):"; color: Theme.text_muted; font-size: Theme.font_small; vertical-alignment: center; }
-
-                                        Rectangle {
-                                            background: Theme.bg_sunken;
-                                            border-color: Theme.border;
-                                            border-width: 1px;
-                                            border-radius: Theme.radius_control;
-                                            height: 32px;
-                                            horizontal-stretch: 1;
-
-                                            TextInput {
-                                                x: 8px;
-                                                width: parent.width - 16px;
-                                                height: 100%;
-                                                text <=> root.edit_mix_curves;
-                                                color: Theme.text;
-                                                font-size: Theme.font_small;
-                                                vertical-alignment: center;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // ==================================== 7. 图形曲线 (Graph) 额外点位数据
-                                if root.edit_kind == "graph" : HorizontalLayout {
-                                    spacing: 12px;
-                                    alignment: center;
-
-                                    Image {
-                                        source: @image-url("assets/icons/information-line.svg");
-                                        colorize: Theme.text_muted;
-                                        width: 14px;
-                                        height: 14px;
-                                        image-fit: contain;
-                                    }
-                                    Text {
-                                        text: "拖动圆点调整节点 · 点击空白处添加新节点 · 右键点击圆点删除";
-                                        color: Theme.text_muted;
-                                        font-size: Theme.font_badge;
-                                        vertical-alignment: center;
-                                    }
-
-                                    Rectangle { horizontal-stretch: 1; }
-
-                                    ScrollView {
-                                        height: 26px;
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            for point in root.curve_points : Rectangle {
-                                                width: chip_layout.preferred-width;
-                                                height: 22px;
-                                                background: Theme.bg_sunken;
-                                                border-color: Theme.border;
-                                                border-width: 1px;
-                                                border-radius: 4px;
-                                                chip_layout := HorizontalLayout {
-                                                    padding-left: 6px;
-                                                    padding-right: 6px;
-                                                    alignment: center;
-                                                    Text {
-                                                        text: round(root.curve_temp_min + point.x * (root.curve_temp_max - root.curve_temp_min))
-                                                            + "°C → " + round(point.y * 100) + "%";
-                                                        color: Theme.accent;
-                                                        font-family: Theme.font_mono;
-                                                        font-size: 11px;
-                                                        font-weight: 600;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    graph_saved => { root.curve_saved(); }
+                    linear_saved(n, s, t0, t1, s0, s1) => { root.curve_saved_linear(n, s, t0, t1, s0, s1); }
+                    flat_saved(n, p) => { root.curve_saved_flat(n, p); }
+                    sync_saved(n, c, off, prop) => { root.curve_saved_sync(n, c, off, prop); }
+                    auto_saved(n, s, t0, t1, s0, s1, st, db) => { root.curve_saved_auto(n, s, t0, t1, s0, s1, st, db); }
+                    trigger_saved(n, s, t0, t1, s0, s1) => { root.curve_saved_trigger(n, s, t0, t1, s0, s1); }
+                    mix_saved(n, f, cs) => { root.curve_saved_mix(n, f, cs); }
                 }
-            }
 
-                // ======================================== 页面 2：传感器
-                if root.page == 2 : VerticalLayout {
+                if root.page == 2 : SensorsPage {
                     width: 100%;
                     height: 100%;
-                    padding: 16px;
-                    spacing: 12px;
-
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: center;
-
-                        TabButton {
-                            text: "全部";
-                            icon: @image-url("assets/icons/dashboard-3-line.svg");
-                            active: root.sensor_kind_filter == 0;
-                            clicked => { root.sensor_kind_filter = 0; }
-                        }
-                        TabButton {
-                            text: "温度";
-                            icon: @image-url("assets/icons/temp-hot-line.svg");
-                            active: root.sensor_kind_filter == 1;
-                            clicked => { root.sensor_kind_filter = 1; }
-                        }
-                        TabButton {
-                            text: "转速";
-                            icon: @image-url("assets/icons/speed-up-line.svg");
-                            active: root.sensor_kind_filter == 2;
-                            clicked => { root.sensor_kind_filter = 2; }
-                        }
-                        TabButton {
-                            text: "控制";
-                            icon: @image-url("assets/icons/equalizer-line.svg");
-                            active: root.sensor_kind_filter == 3;
-                            clicked => { root.sensor_kind_filter = 3; }
-                        }
-
-                        Rectangle { horizontal-stretch: 1; }
-
-                        SearchInput {
-                            placeholder: "搜索传感器名称或ID...";
-                            text <=> root.sensor_search;
-                            input_width: 240px;
-                        }
-                    }
-
-                    ScrollView {
-                        vertical-stretch: 1;
-
-                        VerticalLayout {
-                            spacing: 6px;
-                            padding-bottom: 12px;
-
-                            for sensor in root.sensors : Card {
-                                property <bool> is_match: (root.sensor_kind_filter == 0
-                                    || (root.sensor_kind_filter == 1 && sensor.kind == "temperature")
-                                    || (root.sensor_kind_filter == 2 && sensor.kind == "rpm")
-                                    || (root.sensor_kind_filter == 3 && sensor.kind == "control"))
-                                    && (root.sensor_search == "" || sensor.name == root.sensor_search || sensor.id == root.sensor_search);
-
-                                visible: is_match;
-                                height: is_match ? 44px : 0px;
-                                border-width: is_match ? 1px : 0px;
-
-                                if is_match : HorizontalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 14px;
-                                    spacing: 12px;
-                                    alignment: center;
-
-                                    Rectangle {
-                                        width: 28px;
-                                        height: 28px;
-                                        border-radius: 6px;
-                                        background: sensor.kind == "temperature" ? Theme.danger_soft
-                                            : (sensor.kind == "rpm" ? Theme.accent_soft : Theme.info_soft);
-
-                                        Image {
-                                            source: sensor.kind == "temperature" ? @image-url("assets/icons/temp-hot-line.svg")
-                                                : (sensor.kind == "rpm" ? @image-url("assets/icons/speed-up-line.svg")
-                                                : @image-url("assets/icons/equalizer-line.svg"));
-                                            colorize: sensor.kind == "temperature" ? Theme.danger
-                                                : (sensor.kind == "rpm" ? Theme.accent : Theme.info);
-                                            width: 15px;
-                                            height: 15px;
-                                            image-fit: contain;
-                                        }
-                                    }
-
-                                    Text {
-                                        text: sensor.name;
-                                        color: sensor.used ? Theme.text : Theme.text_muted;
-                                        font-size: Theme.font_body;
-                                        font-weight: sensor.used ? 600 : 400;
-                                        vertical-alignment: center;
-                                        width: 260px;
-                                    }
-
-                                    if sensor.used : Badge {
-                                        text: "曲线关联中";
-                                        tone: "accent";
-                                        icon: @image-url("assets/icons/line-chart-line.svg");
-                                    }
-
-                                    Rectangle { horizontal-stretch: 1; }
-
-                                    Text {
-                                        text: sensor.id;
-                                        color: Theme.text_faint;
-                                        font-family: Theme.font_mono;
-                                        font-size: Theme.font_badge;
-                                        vertical-alignment: center;
-                                    }
-
-                                    Text {
-                                        text: sensor.value;
-                                        color: sensor.value == "读不到" ? Theme.text_faint
-                                            : (sensor.kind == "temperature" ? Theme.text : Theme.accent);
-                                        font-family: Theme.font_mono;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        width: 100px;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    connected: root.connected;
+                    sensors: root.sensors;
+                    search_text <=> root.sensor_search;
                 }
 
-                // ======================================== 页面 3：系统设置
-                if root.page == 3 : ScrollView {
+                if root.page == 3 : SettingsPage {
                     width: 100%;
                     height: 100%;
+                    connected: root.connected;
+                    backend: root.backend;
+                    version: root.version;
+                    ticks: root.ticks;
+                    current_profile: root.profile;
+                    profiles: root.profiles;
+                    minimize_to_tray <=> root.minimize_to_tray;
+                    language: root.language;
 
-                    VerticalLayout {
-                        padding: 16px;
-                        spacing: 14px;
-
-                        Card {
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 10px;
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    Image {
-                                        source: @image-url("assets/icons/shield-check-line.svg");
-                                        colorize: Theme.accent;
-                                        width: 18px;
-                                        height: 18px;
-                                        image-fit: contain;
-                                    }
-                                    Text {
-                                        text: "权限分离控制架构";
-                                        color: Theme.text;
-                                        font-size: 15px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                Text {
-                                    text: root.connected
-                                        ? "当前已正常连接到常驻特权服务。硬件寄存器写入与风扇底层控制由此服务执行，本图形界面仅以普通非提权权限运行，退出窗口不影响风扇运转。"
-                                        : "特权服务未运行。UI 界面不直接碰硬件寄存器；需要启动服务才能读取转速并写入控制指令。日常使用建议通过开机自启常驻。";
-                                    color: Theme.text_muted;
-                                    font-size: Theme.font_small;
-                                    wrap: word-wrap;
-                                }
-
-                                Rectangle { height: 1px; background: Theme.border; }
-
-                                HorizontalLayout {
-                                    spacing: 16px;
-
-                                    Metric {
-                                        label: "驱动后端";
-                                        value: root.backend != "" ? root.backend : "未加载";
-                                        unit: "";
-                                    }
-                                    Metric {
-                                        label: "引擎版本";
-                                        value: root.version != "" ? root.version : "0.1.0";
-                                        unit: "";
-                                    }
-                                    Metric {
-                                        label: "采样循环";
-                                        value: root.ticks + "";
-                                        unit: "ticks";
-                                    }
-                                    Metric {
-                                        label: "当前配置";
-                                        value: root.profile != "" ? root.profile : "默认";
-                                        unit: "";
-                                    }
-
-                                    Rectangle { horizontal-stretch: 1; }
-
-                                    if !root.connected : PrimaryButton {
-                                        text: "启动临时引擎";
-                                        icon: @image-url("assets/icons/play-line.svg");
-                                        clicked => { root.connect_requested(); }
-                                    }
-                                }
-                            }
-                        }
-
-                        Card {
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 12px;
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    Image {
-                                        source: @image-url("assets/icons/palette-line.svg");
-                                        colorize: Theme.accent;
-                                        width: 16px;
-                                        height: 16px;
-                                        image-fit: contain;
-                                    }
-                                    Text {
-                                        text: "外观与色彩主题";
-                                        color: Theme.text;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 10px;
-
-                                    SecondaryButton {
-                                        text: "跟随系统";
-                                        icon: @image-url("assets/icons/computer-line.svg");
-                                        active: Theme.mode == ColorModePref.System;
-                                        clicked => { root.theme_changed(0); }
-                                    }
-                                    SecondaryButton {
-                                        text: "浅色模式";
-                                        icon: @image-url("assets/icons/sun-line.svg");
-                                        active: Theme.mode == ColorModePref.Light;
-                                        clicked => { root.theme_changed(1); }
-                                    }
-                                    SecondaryButton {
-                                        text: "深色模式";
-                                        icon: @image-url("assets/icons/moon-line.svg");
-                                        active: Theme.mode == ColorModePref.Dark;
-                                        clicked => { root.theme_changed(2); }
-                                    }
-                                }
-                            }
-                        }
-
-                        Card {
-                            VerticalLayout {
-                                padding: 16px;
-                                spacing: 8px;
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    Image {
-                                        source: @image-url("assets/icons/information-line.svg");
-                                        colorize: Theme.accent;
-                                        width: 16px;
-                                        height: 16px;
-                                        image-fit: contain;
-                                    }
-                                    Text {
-                                        text: "关于 limefan";
-                                        color: Theme.text;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                Text {
-                                    text: "limefan 是一个开源的高性能 Windows 风扇调速工具。采用非提权 UI 配合常驻特权服务架构，支持 PawnIO 纯 Rust 驱动与 LibreHardwareMonitor 双后端。";
-                                    color: Theme.text_muted;
-                                    font-size: Theme.font_small;
-                                    wrap: word-wrap;
-                                }
-                                Text {
-                                    text: "开源许可：GNU GPL v3.0 或更新版本 · 界面风格灵感源自 limedl";
-                                    color: Theme.text_faint;
-                                    font-size: Theme.font_badge;
-                                }
-                            }
-                        }
-
-                        Rectangle { vertical-stretch: 1; }
+                    theme_changed(m) => { root.theme_changed(m); }
+                    language_changed(lang) => {
+                        root.language = lang;
+                        root.language_changed(lang);
                     }
-                }
-            }
-
-            // ==================================================== 底部状态栏
-            Rectangle {
-                height: 26px;
-                background: Theme.bg_surface;
-                border-color: Theme.border;
-                border-width: 0px;
-
-                Rectangle {
-                    x: 0;
-                    y: 0;
-                    width: parent.width;
-                    height: 1px;
-                    background: Theme.border;
-                }
-
-                HorizontalLayout {
-                    padding-left: 14px;
-                    padding-right: 14px;
-                    spacing: 12px;
-                    alignment: center;
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-
-                        Rectangle {
-                            width: 6px;
-                            height: 6px;
-                            border-radius: 3px;
-                            background: root.connected ? Theme.success : Theme.danger;
-                            y: (parent.height - self.height) / 2;
-                        }
-
-                        Text {
-                            text: root.connected
-                                ? root.controls.length + " 个控制点 · " + root.curves.length + " 条风扇曲线在线"
-                                : "未连接特权引擎服务";
-                            color: Theme.text_muted;
-                            font-size: Theme.font_badge;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    Rectangle { horizontal-stretch: 1; }
-
-                    Text {
-                        text: "UI 普通用户运行 · 寄存器写入由特权服务托管";
-                        color: Theme.text_faint;
-                        font-size: Theme.font_badge;
-                        vertical-alignment: center;
-                    }
+                    profile_loaded(n) => { root.profile_loaded(n); }
+                    profile_saved(n) => { root.profile_saved(n); }
+                    restore_all => { root.restore_all(); }
+                    connect_requested => { root.connect_requested(); }
+                    shutdown_requested => { root.shutdown_requested(); }
                 }
             }
         }
     }
 
-    // ============================================================ 新建风扇曲线对话框
-    if root.show_new_curve_dialog : Rectangle {
-        x: 0;
-        y: 0;
+    // ---- 模态：新建曲线对话框 ----
+    NewCurveDialog {
         width: 100%;
         height: 100%;
-        background: #00000080;
+        open <=> root.show_new_curve_dialog;
+        sensors: root.sensors;
+        created(name, kind, source) => { root.curve_created(name, kind, source); }
+    }
 
-        TouchArea {
-            // 阻隔穿透点击
-        }
-
-        Card {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            width: min(480px, parent.width - 32px);
-            height: min(530px, parent.height - 32px);
-            background: Theme.bg_surface;
-            border-color: Theme.border;
-
-            VerticalLayout {
-                padding: 20px;
-                spacing: 14px;
-
-                // 对话框标题与关闭按钮
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: center;
-
-                    Image {
-                        source: @image-url("assets/icons/line-chart-line.svg");
-                        colorize: Theme.accent;
-                        width: 20px;
-                        height: 20px;
-                        image-fit: contain;
-                    }
-
-                    Text {
-                        text: "新建风扇曲线";
-                        color: Theme.text;
-                        font-size: 16px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-
-                    Rectangle { horizontal-stretch: 1; }
-
-                    IconButton {
-                        icon: @image-url("assets/icons/close-line.svg");
-                        clicked => { root.show_new_curve_dialog = false; }
-                    }
-                }
-
-                // 曲线名称输入
-                VerticalLayout {
-                    spacing: 6px;
-                    Text { text: "曲线名称"; color: Theme.text_muted; font-size: Theme.font_small; font-weight: 600; }
-                    Rectangle {
-                        background: Theme.bg_sunken;
-                        border-color: Theme.border;
-                        border-width: 1px;
-                        border-radius: Theme.radius_control;
-                        height: 34px;
-                        TextInput {
-                            x: 10px;
-                            width: parent.width - 20px;
-                            height: 100%;
-                            text <=> root.new_curve_name;
-                            color: Theme.text;
-                            font-size: Theme.font_small;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                // 曲线类型单选列表
-                VerticalLayout {
-                    spacing: 6px;
-                    vertical-stretch: 1;
-                    Text { text: "选择曲线类型 (FanControl 对标)"; color: Theme.text_muted; font-size: Theme.font_small; font-weight: 600; }
-
-                    ScrollView {
-                        vertical-stretch: 1;
-                        min-height: 120px;
-                        VerticalLayout {
-                            spacing: 6px;
-                            padding-right: 6px;
-
-                            // 1. 线性
-                            Rectangle {
-                                background: root.new_curve_kind == "linear" ? Theme.accent_soft : Theme.bg_sunken;
-                                border-color: root.new_curve_kind == "linear" ? Theme.accent : Theme.border;
-                                border-width: 1px;
-                                border-radius: 6px;
-                                height: 44px;
-                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "linear"; } }
-                                HorizontalLayout {
-                                    padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
-                                    Image { source: @image-url("assets/icons/temp-hot-line.svg"); colorize: root.new_curve_kind == "linear" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
-                                    VerticalLayout {
-                                        alignment: center; spacing: 2px;
-                                        Text { text: "线性曲线 (Linear) - 推荐"; color: Theme.text; font-size: 13px; font-weight: 600; }
-                                        Text { text: "根据温度区间线性平滑调节转速，稳定易用"; color: Theme.text_muted; font-size: 10px; }
-                                    }
-                                }
-                            }
-
-                            // 2. 图形
-                            Rectangle {
-                                background: root.new_curve_kind == "graph" ? Theme.accent_soft : Theme.bg_sunken;
-                                border-color: root.new_curve_kind == "graph" ? Theme.accent : Theme.border;
-                                border-width: 1px;
-                                border-radius: 6px;
-                                height: 44px;
-                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "graph"; } }
-                                HorizontalLayout {
-                                    padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
-                                    Image { source: @image-url("assets/icons/line-chart-line.svg"); colorize: root.new_curve_kind == "graph" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
-                                    VerticalLayout {
-                                        alignment: center; spacing: 2px;
-                                        Text { text: "图形曲线 (Graph)"; color: Theme.text; font-size: 13px; font-weight: 600; }
-                                        Text { text: "在坐标画布上自由增删控制点与贝塞尔曲线"; color: Theme.text_muted; font-size: 10px; }
-                                    }
-                                }
-                            }
-
-                            // 3. 定速
-                            Rectangle {
-                                background: root.new_curve_kind == "flat" ? Theme.accent_soft : Theme.bg_sunken;
-                                border-color: root.new_curve_kind == "flat" ? Theme.accent : Theme.border;
-                                border-width: 1px;
-                                border-radius: 6px;
-                                height: 44px;
-                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "flat"; } }
-                                HorizontalLayout {
-                                    padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
-                                    Image { source: @image-url("assets/icons/speed-up-line.svg"); colorize: root.new_curve_kind == "flat" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
-                                    VerticalLayout {
-                                        alignment: center; spacing: 2px;
-                                        Text { text: "定速常数曲线 (Flat)"; color: Theme.text; font-size: 13px; font-weight: 600; }
-                                        Text { text: "输出固定转速百分比，不受温度波动影响"; color: Theme.text_muted; font-size: 10px; }
-                                    }
-                                }
-                            }
-
-                            // 4. 同步
-                            Rectangle {
-                                background: root.new_curve_kind == "sync" ? Theme.accent_soft : Theme.bg_sunken;
-                                border-color: root.new_curve_kind == "sync" ? Theme.accent : Theme.border;
-                                border-width: 1px;
-                                border-radius: 6px;
-                                height: 44px;
-                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "sync"; } }
-                                HorizontalLayout {
-                                    padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
-                                    Image { source: @image-url("assets/icons/restart-line.svg"); colorize: root.new_curve_kind == "sync" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
-                                    VerticalLayout {
-                                        alignment: center; spacing: 2px;
-                                        Text { text: "同步曲线 (Sync)"; color: Theme.text; font-size: 13px; font-weight: 600; }
-                                        Text { text: "跟随其他风扇或控制点，支持偏移量或比例"; color: Theme.text_muted; font-size: 10px; }
-                                    }
-                                }
-                            }
-
-                            // 5. 自动
-                            Rectangle {
-                                background: root.new_curve_kind == "auto" ? Theme.accent_soft : Theme.bg_sunken;
-                                border-color: root.new_curve_kind == "auto" ? Theme.accent : Theme.border;
-                                border-width: 1px;
-                                border-radius: 6px;
-                                height: 44px;
-                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "auto"; } }
-                                HorizontalLayout {
-                                    padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
-                                    Image { source: @image-url("assets/icons/pulse-line.svg"); colorize: root.new_curve_kind == "auto" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
-                                    VerticalLayout {
-                                        alignment: center; spacing: 2px;
-                                        Text { text: "自动闭环曲线 (Auto)"; color: Theme.text; font-size: 13px; font-weight: 600; }
-                                        Text { text: "闭环自适应温度趋势控制，带步进和死区防抖"; color: Theme.text_muted; font-size: 10px; }
-                                    }
-                                }
-                            }
-
-                            // 6. 触发
-                            Rectangle {
-                                background: root.new_curve_kind == "trigger" ? Theme.accent_soft : Theme.bg_sunken;
-                                border-color: root.new_curve_kind == "trigger" ? Theme.accent : Theme.border;
-                                border-width: 1px;
-                                border-radius: 6px;
-                                height: 44px;
-                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "trigger"; } }
-                                HorizontalLayout {
-                                    padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
-                                    Image { source: @image-url("assets/icons/rocket-line.svg"); colorize: root.new_curve_kind == "trigger" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
-                                    VerticalLayout {
-                                        alignment: center; spacing: 2px;
-                                        Text { text: "触发曲线 (Trigger)"; color: Theme.text; font-size: 13px; font-weight: 600; }
-                                        Text { text: "双温度阈值阶跃调速，过载立即升速"; color: Theme.text_muted; font-size: 10px; }
-                                    }
-                                }
-                            }
-
-                            // 7. 组合
-                            Rectangle {
-                                background: root.new_curve_kind == "mix" ? Theme.accent_soft : Theme.bg_sunken;
-                                border-color: root.new_curve_kind == "mix" ? Theme.accent : Theme.border;
-                                border-width: 1px;
-                                border-radius: 6px;
-                                height: 44px;
-                                TouchArea { mouse-cursor: pointer; clicked => { root.new_curve_kind = "mix"; } }
-                                HorizontalLayout {
-                                    padding-left: 12px; padding-right: 12px; spacing: 10px; alignment: center;
-                                    Image { source: @image-url("assets/icons/equalizer-line.svg"); colorize: root.new_curve_kind == "mix" ? Theme.accent : Theme.text_muted; width: 16px; height: 16px; image-fit: contain; }
-                                    VerticalLayout {
-                                        alignment: center; spacing: 2px;
-                                        Text { text: "组合曲线 (Mix)"; color: Theme.text; font-size: 13px; font-weight: 600; }
-                                        Text { text: "将多条曲线取最大值 (Max) 或加权合并"; color: Theme.text_muted; font-size: 10px; }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 关联传感器 ID
-                VerticalLayout {
-                    spacing: 6px;
-                    Text { text: "关联输入源 (传感器 ID 或跟随目标)"; color: Theme.text_muted; font-size: Theme.font_small; font-weight: 600; }
-                    Rectangle {
-                        background: Theme.bg_sunken;
-                        border-color: Theme.border;
-                        border-width: 1px;
-                        border-radius: Theme.radius_control;
-                        height: 34px;
-                        TextInput {
-                            x: 10px;
-                            width: parent.width - 20px;
-                            height: 100%;
-                            text <=> root.new_curve_source;
-                            color: Theme.text;
-                            font-size: Theme.font_small;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                // 对话框底部按钮
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: end;
-
-                    SecondaryButton {
-                        text: "取消";
-                        clicked => { root.show_new_curve_dialog = false; }
-                    }
-
-                    PrimaryButton {
-                        text: "创建曲线";
-                        icon: @image-url("assets/icons/check-line.svg");
-                        clicked => {
-                            root.curve_created(root.new_curve_name, root.new_curve_kind, root.new_curve_source);
-                            root.show_new_curve_dialog = false;
-                        }
-                    }
-                }
-            }
-        }
+    // 监听传感器搜索框变化并通知 Rust 侧过滤
+    changed sensor_search => {
+        root.sensor_search_changed(root.sensor_search);
     }
 }

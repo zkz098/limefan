@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 系统与设置页面：外观主题、配置档切换/保存、引擎状态控制与版本信息。
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, ColorModePref } from "../theme.slint";
+import { ProfileRow } from "../types.slint";
+import { RiIcon, PrimaryButton, SecondaryButton, DangerButton, CheckBox, Badge, Card } from "../components.slint";
+
+export component SettingsPage inherits ScrollView {
+    in property <bool> connected: false;
+    in property <string> backend: "";
+    in property <string> version: "";
+    in property <int> ticks: 0;
+    in property <string> current_profile: "";
+    in property <[ProfileRow]> profiles;
+    in-out property <bool> minimize_to_tray: true;
+    in property <string> language: "zh-CN";
+
+    callback theme_changed(int); // 0: System, 1: Light, 2: Dark
+    callback language_changed(string);
+    callback profile_loaded(string);
+    callback profile_saved(string);
+    callback restore_all();
+    callback connect_requested();
+    callback shutdown_requested();
+
+    VerticalLayout {
+        padding: Theme.gap_page;
+        spacing: 14px;
+
+        // 1. 外观与主题
+        Card {
+            VerticalLayout {
+                padding: Theme.gap_card;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    RiIcon { icon_source: @image-url("../assets/icons/palette-line.svg"); icon_color: Theme.accent; }
+                    Text { text: @tr("外观与主题"); color: Theme.text; font-size: 14px; font-weight: 700; }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    SecondaryButton {
+                        text: @tr("跟随系统");
+                        icon: @image-url("../assets/icons/computer-line.svg");
+                        active: Theme.mode == ColorModePref.System;
+                        clicked => { root.theme_changed(0); }
+                    }
+                    SecondaryButton {
+                        text: @tr("浅色模式");
+                        icon: @image-url("../assets/icons/sun-line.svg");
+                        active: Theme.mode == ColorModePref.Light;
+                        clicked => { root.theme_changed(1); }
+                    }
+                    SecondaryButton {
+                        text: @tr("深色模式");
+                        icon: @image-url("../assets/icons/moon-line.svg");
+                        active: Theme.mode == ColorModePref.Dark;
+                        clicked => { root.theme_changed(2); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    Text {
+                        text: @tr("界面语言");
+                        color: Theme.text_muted;
+                        font-size: Theme.font_small;
+                        vertical-alignment: center;
+                    }
+                    SecondaryButton {
+                        text: "简体中文";
+                        active: root.language == "zh-CN";
+                        clicked => { root.language_changed("zh-CN"); }
+                    }
+                    SecondaryButton {
+                        text: "English";
+                        active: root.language == "en";
+                        clicked => { root.language_changed("en"); }
+                    }
+                }
+
+                CheckBox {
+                    text: @tr("关闭窗口时最小化到系统托盘（保持界面后台驻留）");
+                    checked: root.minimize_to_tray;
+                    toggled => { root.minimize_to_tray = !root.minimize_to_tray; }
+                }
+            }
+        }
+
+        // 2. 配置档管理
+        Card {
+            VerticalLayout {
+                padding: Theme.gap_card;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        RiIcon { icon_source: @image-url("../assets/icons/save-line.svg"); icon_color: Theme.info; }
+                        Text { text: @tr("配置档管理"); color: Theme.text; font-size: 14px; font-weight: 700; }
+                    }
+
+                    if root.connected && root.current_profile != "" : PrimaryButton {
+                        text: "保存当前到 " + root.current_profile;
+                        icon: @image-url("../assets/icons/save-line.svg");
+                        clicked => { root.profile_saved(root.current_profile); }
+                    }
+                }
+
+                if root.profiles.length == 0 : Text {
+                    text: root.connected ? @tr("暂无配置档记录。") : "连接特权服务后可查看与切换配置档。";
+                    color: Theme.text_muted;
+                    font-size: Theme.font_small;
+                }
+
+                for p in root.profiles : Rectangle {
+                    height: 44px;
+                    border-radius: Theme.radius_control;
+                    background: p.current ? Theme.accent_soft : Theme.bg_sunken;
+                    border-width: 1px;
+                    border-color: p.current ? Theme.accent_border : Theme.border;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: p.name; color: Theme.text; font-size: Theme.font_body; font-weight: 600; }
+                                if p.current : Badge { text: @tr("当前使用"); tone: "accent"; }
+                                if p.error != "" : Badge { text: @tr("读取异常"); tone: "danger"; }
+                            }
+                            Text {
+                                text: p.error != "" ? p.error : p.summary;
+                                color: Theme.text_muted;
+                                font-size: 11px;
+                            }
+                        }
+
+                        if !p.current && p.error == "" : SecondaryButton {
+                            text: @tr("载入");
+                            clicked => { root.profile_loaded(p.name); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. 特权服务与安全控制
+        Card {
+            VerticalLayout {
+                padding: Theme.gap_card;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    RiIcon { icon_source: @image-url("../assets/icons/shield-check-line.svg"); icon_color: Theme.success; }
+                    Text { text: @tr("特权服务与控制权"); color: Theme.text; font-size: 14px; font-weight: 700; }
+                }
+
+                Text {
+                    text: root.connected
+                        ? ("当前后端：" + (root.backend != "" ? root.backend : "未知")
+                            + " · 引擎版本：" + (root.version != "" ? root.version : "—")
+                            + " · 已运行 Tick：" + root.ticks)
+                        : "当前未连接到后台 limefan-service 守护进程。";
+                    color: Theme.text_muted;
+                    font-size: Theme.font_small;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    if !root.connected : PrimaryButton {
+                        text: @tr("启动临时引擎");
+                        icon: @image-url("../assets/icons/play-line.svg");
+                        clicked => { root.connect_requested(); }
+                    }
+
+                    if root.connected : SecondaryButton {
+                        text: @tr("全部交还固件");
+                        icon: @image-url("../assets/icons/restart-line.svg");
+                        clicked => { root.restore_all(); }
+                    }
+
+                    if root.connected : DangerButton {
+                        text: @tr("停止后台服务");
+                        icon: @image-url("../assets/icons/pause-line.svg");
+                        clicked => { root.shutdown_requested(); }
+                    }
+                }
+            }
+        }
+
+        // 4. 关于
+        Card {
+            VerticalLayout {
+                padding: Theme.gap_card;
+                spacing: 6px;
+
+                Text { text: @tr("关于 limefan"); color: Theme.text; font-size: 14px; font-weight: 700; }
+                Text {
+                    text: "非提权 Slint UI + 特权服务架构（GPL-3.0-or-later）。界面不直接访问硬件寄存器或注册表，所有控制指令通过 limefan-ctl 命名管道安全下发。";
+                    color: Theme.text_muted;
+                    font-size: Theme.font_small;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

@@ -277,91 +277,24 @@ fn control_loop(context: ControlContext) {
             break;
         }
 
-        // ---- 0) 休眠恢复：这一拍离上一拍太远，说明机器睡过一觉 ----
-        //
-        // 睡眠期间驱动可能被卸载重载、GPU 可能被重新初始化，于是原来那批传感器
-        // id 会失效。重建清单之后，按 id 引用它们的曲线与控制点就又能工作。
         if last_tick.elapsed() >= options.resume_gap {
-            logger.warn(format!(
-                "距离上一拍过去了 {:?} —— 机器可能刚休眠恢复，重新枚举硬件",
-                last_tick.elapsed()
-            ));
-            let issues = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                engine.reenumerate()
-            }));
-            match issues {
-                Ok(issues) => {
-                    for issue in &issues {
-                        logger.warn(format!("重新枚举后：{issue}"));
-                    }
-                }
-                Err(_) => logger.error("重新枚举硬件时 panic"),
-            }
+            handle_resume_gap(&engine, &logger, last_tick.elapsed());
         }
         last_tick = Instant::now();
 
-        // ---- 1) 一个 tick ----
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            engine.tick();
-        }));
-        if result.is_err() {
-            let count = panics.fetch_add(1, Ordering::Relaxed) + 1;
-            logger.error(format!("控制环 panic（第 {count} 次），已交还全部控制权，继续运行"));
-            // 交还固件：宁可让 BIOS 接管，也不要让风扇锁在一个我们不再维护的值上。
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                engine.restore_all();
-            }));
-            degraded.store(true, Ordering::Relaxed);
-        }
+        run_guarded_tick(&engine, &panics, &degraded, &logger);
         let count = ticks.fetch_add(1, Ordering::Relaxed) + 1;
+        sync_engine_notes(&engine, &notes, &logger, &mut recent_errors);
 
-        // ---- 1.5) 把引擎报的问题送进日志与 status ----
-        //
-        // 引擎每 tick 会把"哪一路读失败、哪一路写失败"记在快照的 `errors` 里。
-        // 那些正是用户要看的东西（"为什么这个风扇不动了"），不送出去的话它们
-        // 只存在于内存里，而服务是无窗口进程。
-        {
-            let engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let errors: Vec<String> = engine.snapshot().errors.clone();
-            let degraded = engine.is_degraded();
-            drop(engine);
-            for error in &errors {
-                // 去重：同一条问题每 tick 都出现，不该每 tick 都写一遍日志
-                if !recent_errors.contains(error) {
-                    logger.warn(format!("引擎：{error}"));
-                    recent_errors.push_back(error.clone());
-                    while recent_errors.len() > 8 {
-                        recent_errors.pop_front();
-                    }
-                }
-            }
-            // 提示给 `status` 看：最近出过什么问题。
-            // 两个来源：引擎每 tick 报的（读失败、写失败、降级），以及日志里的
-            // 警告/错误（看门狗没起来、EC 空间等不到空闲、sidecar 起不来……）。
-            // 服务是无窗口进程，`limefan status` 是用户唯一的入口。
-            set_notes(&notes, &errors, &logger.recent(), degraded);
-        }
-
-        // ---- 2) 监督 sidecar ----
         if let Some(shared) = supervisor.as_ref() {
             let mut supervisor = shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let event = supervisor.poll(Instant::now());
             handle_supervisor_event(&event, &engine, &logger, &notes, &degraded, &mut supervisor);
         }
 
-        // ---- 3) 周期性的状态摘要 ----
         if last_summary.elapsed() >= Duration::from_secs(60) {
             last_summary = Instant::now();
-            let engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            logger.info(format!(
-                "tick {count} | 后端 {} | 降级 {} | 控制点 {}",
-                engine.backend_name(),
-                if engine.is_degraded() { "是" } else { "否" },
-                engine.config().controls.len()
-            ));
+            log_periodic_summary(&engine, &logger, count);
         }
 
         if options.max_ticks > 0 && count >= options.max_ticks {
@@ -371,8 +304,84 @@ fn control_loop(context: ControlContext) {
         std::thread::sleep(options.tick);
     }
 
-    // ---- 收尾：停监督者 + 交还固件 ----
-    if let Some(shared) = supervisor.as_ref()
+    shutdown_control_loop(&engine, supervisor.as_ref(), &logger);
+}
+
+fn handle_resume_gap(engine: &Arc<Mutex<Engine>>, logger: &Logger, elapsed: Duration) {
+    logger.warn(format!("距离上一拍过去了 {elapsed:?} —— 机器可能刚休眠恢复，重新枚举硬件"));
+    let issues = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        engine.reenumerate()
+    }));
+    match issues {
+        Ok(issues) => {
+            for issue in &issues {
+                logger.warn(format!("重新枚举后：{issue}"));
+            }
+        }
+        Err(_) => logger.error("重新枚举硬件时 panic"),
+    }
+}
+
+fn run_guarded_tick(
+    engine: &Arc<Mutex<Engine>>,
+    panics: &Arc<AtomicU64>,
+    degraded: &Arc<AtomicBool>,
+    logger: &Logger,
+) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        engine.tick();
+    }));
+    if result.is_err() {
+        let count = panics.fetch_add(1, Ordering::Relaxed) + 1;
+        logger.error(format!("控制环 panic（第 {count} 次），已交还全部控制权，继续运行"));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            engine.restore_all();
+        }));
+        degraded.store(true, Ordering::Relaxed);
+    }
+}
+
+fn sync_engine_notes(
+    engine: &Arc<Mutex<Engine>>,
+    notes: &Arc<Mutex<Vec<String>>>,
+    logger: &Logger,
+    recent_errors: &mut std::collections::VecDeque<String>,
+) {
+    let engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let errors: Vec<String> = engine.snapshot().errors.clone();
+    let degraded = engine.is_degraded();
+    drop(engine);
+    for error in &errors {
+        if !recent_errors.contains(error) {
+            logger.warn(format!("引擎：{error}"));
+            recent_errors.push_back(error.clone());
+            while recent_errors.len() > 8 {
+                recent_errors.pop_front();
+            }
+        }
+    }
+    set_notes(notes, &errors, &logger.recent(), degraded);
+}
+
+fn log_periodic_summary(engine: &Arc<Mutex<Engine>>, logger: &Logger, count: u64) {
+    let engine = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    logger.info(format!(
+        "tick {count} | 后端 {} | 降级 {} | 控制点 {}",
+        engine.backend_name(),
+        if engine.is_degraded() { "是" } else { "否" },
+        engine.config().controls.len()
+    ));
+}
+
+fn shutdown_control_loop(
+    engine: &Arc<Mutex<Engine>>,
+    supervisor: Option<&Arc<Mutex<Supervisor>>>,
+    logger: &Logger,
+) {
+    if let Some(shared) = supervisor
         && let Ok(mut supervisor) = shared.lock()
     {
         supervisor.stop();

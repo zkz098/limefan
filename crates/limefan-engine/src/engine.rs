@@ -22,27 +22,14 @@ use limefan_core::{
 use limefan_config::{HardwareInventory, LimefanConfig, index_by_name, topological_order};
 
 use crate::calibration_job::{CalibrationResult, CalibrationState};
-use crate::hardware::{ControlInfo, Hardware, HwError, SensorInfo};
+pub use crate::error::EngineError;
+use crate::hardware::{ControlInfo, Hardware, SensorInfo};
 
 /// 后端连续失败多少次就放弃它（并把控制权交还固件）。
 pub const MAX_REFRESH_FAILURES: u32 = 5;
 
 /// 控制环周期。
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(1);
-
-#[derive(Debug, thiserror::Error)]
-pub enum EngineError {
-    #[error("hardware error: {0}")]
-    Hardware(#[from] HwError),
-    #[error("config error: {0}")]
-    Config(#[from] limefan_config::ConfigError),
-    #[error("没有这个控制点：{0}")]
-    UnknownControl(String),
-    #[error("控制点 {control} 没有配对的转速传感器，无法校准")]
-    NoPairedSensor { control: String },
-    #[error("已经有一个校准任务在进行中")]
-    CalibrationInProgress,
-}
 
 /// 一个控制点在某一 tick 的状态。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

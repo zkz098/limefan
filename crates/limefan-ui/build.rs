@@ -1,11 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! 编译 `.slint`。
-//!
-//! 刻意**不**内嵌字体（`limedl` 内嵌 MiSans VF，靠 `cargo xtask fetch-font` 拉取，
-//! 缺了就 panic）。这里用系统字体，于是 CI 与首次构建不需要先下载 15 MB。
-//! 要内嵌的话是后续一步，做法照抄 `limedl`。
+//! 编译 `.slint` 与内置翻译目录；在 Windows 宿主构建时嵌入应用图标与非提权清单。
 
 fn main() {
     println!("cargo:rerun-if-changed=ui");
-    slint_build::compile("ui/app.slint").expect("编译 ui/app.slint 失败");
+    println!("cargo:rerun-if-changed=translations");
+    println!("cargo:rerun-if-changed=assets/limefan.ico");
+    println!("cargo:rerun-if-changed=assets/limefan.manifest");
+
+    let config = slint_build::CompilerConfiguration::new()
+        .with_default_translation_context(slint_build::DefaultTranslationContext::None)
+        .with_bundled_translations("translations");
+    slint_build::compile_with_config("ui/app.slint", config).expect("编译 ui/app.slint 失败");
+
+    #[cfg(windows)]
+    embed_windows_resources();
+}
+
+#[cfg(windows)]
+fn embed_windows_resources() {
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon("assets/limefan.ico");
+    res.set_manifest_file("assets/limefan.manifest");
+    res.compile().expect("嵌入 Windows 资源（图标与清单）失败");
 }

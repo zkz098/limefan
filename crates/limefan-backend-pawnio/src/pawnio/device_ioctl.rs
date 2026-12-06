@@ -78,10 +78,7 @@ pub fn build_execute_input(name: &str, input: &[u64]) -> Vec<u8> {
 /// 末尾不足 8 字节的部分会被丢掉（驱动不该那么干，但宁可丢掉也不要 panic）。
 #[must_use]
 pub fn parse_execute_output(bytes: &[u8]) -> Vec<u64> {
-    bytes
-        .chunks_exact(8)
-        .map(|chunk| u64::from_le_bytes(chunk.try_into().expect("chunks_exact(8)")))
-        .collect()
+    bytes.as_chunks::<8>().0.iter().map(|chunk| u64::from_le_bytes(*chunk)).collect()
 }
 
 /// 一次 `Execute` 的返回。

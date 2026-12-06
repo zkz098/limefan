@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 基础控件库。参考 limedl 的视觉规范与交互设计，全部走 Theme 调色板。
+// 基础组件库：严格使用布局容器与显式尺寸约束，避免错位、重叠与塌陷。
 
+import { Slider } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 
-/// RemixIcon 矢量图标组件。
-/// 通过 `@image-url("assets/icons/xxx.svg")` 载入，自动配合 `colorize` 着色与缩放。
+/// 矢量图标。
 export component RiIcon inherits Image {
     in property <image> icon_source;
     in property <color> icon_color: Theme.text_muted;
@@ -17,29 +17,27 @@ export component RiIcon inherits Image {
     image-fit: contain;
 }
 
-/// 图标按钮。紧凑、高交互性，支持图标 + 可选文字、旋转动画与 hover 状态。
+/// 图标按钮（支持纯图标或图标+文字）。
 export component IconButton inherits Rectangle {
     in property <image> icon;
     in property <string> text: "";
-    in property <string> glyph: ""; // 向后兼容
     in property <color> text_color: Theme.text_muted;
     in property <color> hover_color: Theme.bg_hover;
     in property <length> icon_size: 15px;
-    in property <length> font_size: Theme.font_small;
-    in property <angle> icon_rotation: 0deg;
     in property <bool> enabled: true;
     callback clicked();
 
     accessible-role: button;
-    accessible-label: root.text != "" ? root.text : root.glyph;
+    accessible-label: root.text;
     accessible-enabled: root.enabled;
 
-    background: !root.enabled ? transparent
-        : (ta.has_hover ? (ta.pressed ? Theme.bg_active : root.hover_color) : transparent);
-    animate background { duration: 120ms; }
-    border-radius: Theme.radius_control;
     height: Theme.control_height_small;
-    width: hl.preferred-width;
+    min-width: hl.preferred-width;
+    preferred-width: hl.preferred-width;
+    border-radius: Theme.radius_control;
+    background: !root.enabled ? transparent
+        : (ta.pressed ? Theme.bg_active : (ta.has-hover ? root.hover_color : transparent));
+    animate background { duration: 120ms; }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -48,42 +46,28 @@ export component IconButton inherits Rectangle {
     }
 
     hl := HorizontalLayout {
-        padding-left: root.text != "" ? 8px : 4px;
-        padding-right: root.text != "" ? 8px : 4px;
-        spacing: root.text != "" && (root.icon.width > 0 || root.glyph != "") ? 5px : 0px;
+        padding-left: root.text != "" ? 8px : 6px;
+        padding-right: root.text != "" ? 8px : 6px;
+        spacing: root.text != "" ? 5px : 0px;
         alignment: center;
 
-        if root.icon.width > 0 : Image {
-            source: root.icon;
-            colorize: !root.enabled ? Theme.text_faint
-                : (ta.has_hover ? Theme.text : root.text_color);
-            width: root.icon_size;
-            height: root.icon_size;
-            transform-rotation: root.icon_rotation;
-            animate transform-rotation { duration: 200ms; easing: ease-out; }
-            image-fit: contain;
-        }
-
-        if root.glyph != "" && root.icon.width == 0 : Text {
-            text: root.glyph;
-            color: !root.enabled ? Theme.text_faint
-                : (ta.has_hover ? Theme.text : root.text_color);
-            font-size: root.font_size;
-            vertical-alignment: center;
+        if root.icon.width > 0 : RiIcon {
+            icon_source: root.icon;
+            icon_size: root.icon_size;
+            icon_color: !root.enabled ? Theme.text_faint : (ta.has-hover ? Theme.text : root.text_color);
         }
 
         if root.text != "" : Text {
             text: root.text;
-            color: !root.enabled ? Theme.text_faint
-                : (ta.has_hover ? Theme.text : root.text_color);
-            font-size: root.font_size;
+            color: !root.enabled ? Theme.text_faint : (ta.has-hover ? Theme.text : root.text_color);
+            font-size: Theme.font_small;
             font-weight: 500;
             vertical-alignment: center;
         }
     }
 }
 
-/// 主操作按钮（Lime 品牌色高亮）。用于确认、保存、启动等关键动作。
+/// 主操作按钮（Lime 品牌高亮）。
 export component PrimaryButton inherits Rectangle {
     in property <string> text;
     in property <image> icon;
@@ -94,12 +78,13 @@ export component PrimaryButton inherits Rectangle {
     accessible-label: root.text;
     accessible-enabled: root.enabled;
 
-    background: !root.enabled ? Theme.accent_disabled
-        : (ta.has_hover ? (ta.pressed ? Theme.accent_pressed : Theme.accent_hover) : Theme.accent);
-    animate background { duration: 120ms; }
-    border-radius: Theme.radius_control;
     height: Theme.control_height;
-    width: hl.preferred-width;
+    min-width: hl.preferred-width;
+    preferred-width: hl.preferred-width;
+    border-radius: Theme.radius_control;
+    background: !root.enabled ? Theme.accent_disabled
+        : (ta.pressed ? Theme.accent_pressed : (ta.has-hover ? Theme.accent_hover : Theme.accent));
+    animate background { duration: 120ms; }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -108,17 +93,15 @@ export component PrimaryButton inherits Rectangle {
     }
 
     hl := HorizontalLayout {
-        padding-left: root.text != "" ? 12px : 8px;
-        padding-right: root.text != "" ? 12px : 8px;
-        spacing: root.text != "" && root.icon.width > 0 ? 6px : 0px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
         alignment: center;
 
-        if root.icon.width > 0 : Image {
-            source: root.icon;
-            colorize: !root.enabled ? Theme.text_muted : Theme.text_on_accent;
-            width: 15px;
-            height: 15px;
-            image-fit: contain;
+        if root.icon.width > 0 : RiIcon {
+            icon_source: root.icon;
+            icon_size: 15px;
+            icon_color: !root.enabled ? Theme.text_muted : Theme.text_on_accent;
         }
 
         if root.text != "" : Text {
@@ -131,7 +114,7 @@ export component PrimaryButton inherits Rectangle {
     }
 }
 
-/// 次要操作按钮（描边/浅底）。用于交还固件、改曲线、取消等辅助动作。
+/// 次要按钮（描边卡片风）。
 export component SecondaryButton inherits Rectangle {
     in property <string> text;
     in property <image> icon;
@@ -143,16 +126,17 @@ export component SecondaryButton inherits Rectangle {
     accessible-label: root.text;
     accessible-enabled: root.enabled;
 
+    height: Theme.control_height;
+    min-width: hl.preferred-width;
+    preferred-width: hl.preferred-width;
+    border-radius: Theme.radius_control;
+    border-width: 1px;
+    border-color: !root.enabled ? Theme.border
+        : (root.active ? Theme.accent : (ta.has-hover ? Theme.border_strong : Theme.border));
     background: !root.enabled ? Theme.bg_sunken
         : (root.active ? Theme.accent_soft
-           : (ta.has_hover ? (ta.pressed ? Theme.bg_active : Theme.bg_hover) : Theme.bg_surface));
-    border-color: !root.enabled ? Theme.border
-        : (root.active ? Theme.accent : (ta.has_hover ? Theme.border_strong : Theme.border));
-    border-width: 1px;
-    animate background, border-color { duration: 120ms; }
-    border-radius: Theme.radius_control;
-    height: Theme.control_height;
-    width: hl.preferred-width;
+           : (ta.pressed ? Theme.bg_active : (ta.has-hover ? Theme.bg_hover : Theme.bg_surface)));
+    animate background { duration: 120ms; }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -161,32 +145,28 @@ export component SecondaryButton inherits Rectangle {
     }
 
     hl := HorizontalLayout {
-        padding-left: root.text != "" ? 10px : 8px;
-        padding-right: root.text != "" ? 10px : 8px;
-        spacing: root.text != "" && root.icon.width > 0 ? 5px : 0px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
         alignment: center;
 
-        if root.icon.width > 0 : Image {
-            source: root.icon;
-            colorize: !root.enabled ? Theme.text_faint
-                : (root.active ? Theme.accent : (ta.has_hover ? Theme.text : Theme.text_muted));
-            width: 14px;
-            height: 14px;
-            image-fit: contain;
+        if root.icon.width > 0 : RiIcon {
+            icon_source: root.icon;
+            icon_size: 14px;
+            icon_color: !root.enabled ? Theme.text_faint : (root.active ? Theme.accent : Theme.text_muted);
         }
 
         if root.text != "" : Text {
             text: root.text;
-            color: !root.enabled ? Theme.text_faint
-                : (root.active ? Theme.accent : (ta.has_hover ? Theme.text : Theme.text));
-            font-size: Theme.font_body;
+            color: !root.enabled ? Theme.text_faint : (root.active ? Theme.accent : Theme.text);
+            font-size: Theme.font_small;
             font-weight: root.active ? 600 : 500;
             vertical-alignment: center;
         }
     }
 }
 
-/// 危险操作按钮（红色描边/浅红底）。用于删点、重置等可能丢失状态的操作。
+/// 危险操作按钮。
 export component DangerButton inherits Rectangle {
     in property <string> text;
     in property <image> icon;
@@ -197,140 +177,19 @@ export component DangerButton inherits Rectangle {
     accessible-label: root.text;
     accessible-enabled: root.enabled;
 
-    background: !root.enabled ? Theme.bg_sunken
-        : (ta.has_hover ? (ta.pressed ? Theme.danger_soft.darker(0.1) : Theme.danger_soft) : Theme.bg_surface);
-    border-color: !root.enabled ? Theme.border : Theme.danger_border;
-    border-width: 1px;
-    animate background, border-color { duration: 120ms; }
-    border-radius: Theme.radius_control;
     height: Theme.control_height;
-    width: hl.preferred-width;
+    min-width: hl.preferred-width;
+    preferred-width: hl.preferred-width;
+    border-radius: Theme.radius_control;
+    border-width: 1px;
+    border-color: Theme.danger_border;
+    background: !root.enabled ? Theme.bg_sunken
+        : (ta.pressed ? Theme.danger_border : (ta.has-hover ? Theme.danger_soft : Theme.bg_surface));
+    animate background { duration: 120ms; }
 
     ta := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-
-    hl := HorizontalLayout {
-        padding-left: root.text != "" ? 10px : 8px;
-        padding-right: root.text != "" ? 10px : 8px;
-        spacing: root.text != "" && root.icon.width > 0 ? 5px : 0px;
-        alignment: center;
-
-        if root.icon.width > 0 : Image {
-            source: root.icon;
-            colorize: !root.enabled ? Theme.text_faint : Theme.danger;
-            width: 14px;
-            height: 14px;
-            image-fit: contain;
-        }
-
-        if root.text != "" : Text {
-            text: root.text;
-            color: !root.enabled ? Theme.text_faint : Theme.danger;
-            font-size: Theme.font_body;
-            font-weight: 600;
-            vertical-alignment: center;
-        }
-    }
-}
-
-/// 侧边栏导航分类项（参考 limedl CategoryButton）。
-export component CategoryButton inherits Rectangle {
-    in property <string> title;
-    in property <image> icon_source;
-    in property <string> count_text: "";
-    in property <bool> active: false;
-    callback clicked();
-
-    background: root.active ? Theme.accent_soft : (ta.has_hover ? Theme.bg_hover : transparent);
-    animate background { duration: 120ms; }
-    border-radius: Theme.radius_control;
-    height: 38px;
-
-    // 激活时左边缘指示条
-    if root.active : Rectangle {
-        x: 0;
-        y: 8px;
-        width: 3px;
-        height: parent.height - 16px;
-        border-radius: 1.5px;
-        background: Theme.accent;
-    }
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 10px;
-        spacing: 10px;
-        alignment: center;
-
-        Image {
-            source: root.icon_source;
-            colorize: root.active ? Theme.accent : (ta.has_hover ? Theme.text : Theme.text_muted);
-            width: 16px;
-            height: 16px;
-            image-fit: contain;
-        }
-
-        Text {
-            text: root.title;
-            color: root.active ? Theme.accent : (ta.has_hover ? Theme.text : Theme.text);
-            font-size: Theme.font_body;
-            font-weight: root.active ? 600 : 400;
-            vertical-alignment: center;
-        }
-
-        Rectangle { horizontal-stretch: 1; }
-
-        if root.count_text != "" : Rectangle {
-            background: root.active ? Theme.accent.with-alpha(0.18) : Theme.bg_sunken;
-            border-radius: 9px;
-            height: 18px;
-            width: count_hl.preferred-width;
-
-            count_hl := HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 6px;
-                alignment: center;
-                Text {
-                    text: root.count_text;
-                    color: root.active ? Theme.accent : Theme.text_muted;
-                    font-size: 11px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-            }
-        }
-    }
-}
-
-/// 兼容别名 NavButton。
-export component NavButton inherits CategoryButton {
-    in property <string> text;
-    title: root.text;
-}
-
-/// 横向 Tab 切换项。
-export component TabButton inherits Rectangle {
-    in property <string> text;
-    in property <image> icon;
-    in property <bool> active: false;
-    callback clicked();
-
-    background: root.active ? Theme.accent_soft : (ta.has_hover ? Theme.bg_hover : transparent);
-    animate background { duration: 120ms; }
-    border-radius: Theme.radius_control;
-    height: 32px;
-    width: hl.preferred-width;
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 
@@ -340,130 +199,50 @@ export component TabButton inherits Rectangle {
         spacing: 6px;
         alignment: center;
 
-        if root.icon.width > 0 : Image {
-            source: root.icon;
-            colorize: root.active ? Theme.accent : (ta.has_hover ? Theme.text : Theme.text_muted);
-            width: 14px;
-            height: 14px;
-            image-fit: contain;
-        }
-
-        Text {
-            text: root.text;
-            color: root.active ? Theme.accent : (ta.has_hover ? Theme.text : Theme.text_muted);
-            font-size: Theme.font_small;
-            font-weight: root.active ? 600 : 400;
-            vertical-alignment: center;
-        }
-    }
-
-    if root.active : Rectangle {
-        y: parent.height - 2px;
-        height: 2px;
-        background: Theme.accent;
-        border-radius: 1px;
-    }
-}
-
-/// 开关组件。用于启用控制点、只看启用等即时生效设置。
-export component ToggleSwitch inherits Rectangle {
-    in property <bool> checked: false;
-    in property <bool> enabled: true;
-    callback toggled();
-
-    accessible-role: switch;
-    accessible-checked: root.checked;
-    accessible-enabled: root.enabled;
-
-    width: 40px;
-    height: 22px;
-    border-radius: 11px;
-    background: !root.enabled ? Theme.bg_sunken : (root.checked ? Theme.accent : Theme.border_strong);
-    animate background { duration: 150ms; easing: ease-in-out; }
-
-    ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.toggled(); }
-    }
-
-    Rectangle {
-        x: root.checked ? parent.width - self.width - 3px : 3px;
-        y: 3px;
-        width: ta.pressed ? 19px : 16px;
-        height: 16px;
-        border-radius: 8px;
-        background: root.checked ? Theme.text_on_accent : Theme.text_muted;
-        animate x, width, background { duration: 150ms; easing: ease-out; }
-    }
-}
-
-/// 复选框。
-export component CheckBox inherits Rectangle {
-    in property <bool> checked: false;
-    in property <string> text;
-    callback toggled();
-
-    accessible-role: checkbox;
-    accessible-checked: root.checked;
-    accessible-label: root.text;
-
-    height: 24px;
-    width: hl.preferred-width;
-    background: transparent;
-
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.toggled(); }
-    }
-
-    hl := HorizontalLayout {
-        spacing: 7px;
-        alignment: center;
-
-        Rectangle {
-            width: 16px;
-            height: 16px;
-            border-radius: 4px;
-            background: root.checked ? Theme.accent : Theme.bg_sunken;
-            border-color: root.checked ? Theme.accent : Theme.border_strong;
-            border-width: 1px;
-            animate background, border-color { duration: 120ms; }
-
-            if root.checked : Text {
-                text: "✓";
-                color: Theme.text_on_accent;
-                font-size: 11px;
-                font-weight: 800;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+        if root.icon.width > 0 : RiIcon {
+            icon_source: root.icon;
+            icon_size: 14px;
+            icon_color: !root.enabled ? Theme.text_faint : Theme.danger;
         }
 
         if root.text != "" : Text {
             text: root.text;
-            color: ta.has_hover ? Theme.text : Theme.text_muted;
+            color: !root.enabled ? Theme.text_faint : Theme.danger;
             font-size: Theme.font_small;
+            font-weight: 600;
             vertical-alignment: center;
         }
     }
 }
 
-/// 状态徽章。支持 tone（accent/success/warning/danger/info/neutral）与可选的圆点指示器。
+/// 状态徽章。
 export component Badge inherits Rectangle {
     in property <string> text;
-    in property <string> tone: "neutral";
+    in property <string> tone: "neutral"; // neutral | success | warning | danger | info | accent
     in property <bool> show_dot: false;
     in property <image> icon;
 
     height: 20px;
-    width: hl.preferred-width;
+    min-width: hl.preferred-width;
+    preferred-width: hl.preferred-width;
     border-radius: Theme.radius_badge;
-    background: root.tone == "accent" ? Theme.accent_soft
-        : (root.tone == "success" ? Theme.success_soft
+    background: root.tone == "success" ? Theme.success_soft
         : (root.tone == "warning" ? Theme.warning_soft
         : (root.tone == "danger" ? Theme.danger_soft
-        : (root.tone == "info" ? Theme.info_soft : Theme.bg_sunken))));
+        : (root.tone == "info" ? Theme.info_soft
+        : (root.tone == "accent" ? Theme.accent_soft : Theme.bg_sunken))));
+    border-width: 1px;
+    border-color: root.tone == "success" ? Theme.success.with-alpha(0.3)
+        : (root.tone == "warning" ? Theme.warning.with-alpha(0.3)
+        : (root.tone == "danger" ? Theme.danger_border
+        : (root.tone == "info" ? Theme.info.with-alpha(0.3)
+        : (root.tone == "accent" ? Theme.accent_border : Theme.border))));
+
+    property <color> fg: root.tone == "success" ? Theme.success
+        : (root.tone == "warning" ? Theme.warning
+        : (root.tone == "danger" ? Theme.danger
+        : (root.tone == "info" ? Theme.info
+        : (root.tone == "accent" ? Theme.accent : Theme.text_muted))));
 
     hl := HorizontalLayout {
         padding-left: 8px;
@@ -475,32 +254,18 @@ export component Badge inherits Rectangle {
             width: 6px;
             height: 6px;
             border-radius: 3px;
-            background: root.tone == "accent" ? Theme.accent
-                : (root.tone == "success" ? Theme.success
-                : (root.tone == "warning" ? Theme.warning
-                : (root.tone == "danger" ? Theme.danger
-                : (root.tone == "info" ? Theme.info : Theme.text_muted))));
+            background: root.fg;
         }
 
-        if root.icon.width > 0 : Image {
-            source: root.icon;
-            colorize: root.tone == "accent" ? Theme.accent
-                : (root.tone == "success" ? Theme.success
-                : (root.tone == "warning" ? Theme.warning
-                : (root.tone == "danger" ? Theme.danger
-                : (root.tone == "info" ? Theme.info : Theme.text_muted))));
-            width: 12px;
-            height: 12px;
-            image-fit: contain;
+        if root.icon.width > 0 : RiIcon {
+            icon_source: root.icon;
+            icon_size: 11px;
+            icon_color: root.fg;
         }
 
         Text {
             text: root.text;
-            color: root.tone == "accent" ? Theme.accent
-                : (root.tone == "success" ? Theme.success
-                : (root.tone == "warning" ? Theme.warning
-                : (root.tone == "danger" ? Theme.danger
-                : (root.tone == "info" ? Theme.info : Theme.text_muted))));
+            color: root.fg;
             font-size: Theme.font_badge;
             font-weight: 600;
             vertical-alignment: center;
@@ -508,7 +273,188 @@ export component Badge inherits Rectangle {
     }
 }
 
-/// 卡片容器。具备一致的底色、描边和圆角。
+/// 顶栏统计胶囊。
+export component StatPill inherits Rectangle {
+    in property <image> icon;
+    in property <color> icon_color: Theme.accent;
+    in property <string> text;
+
+    height: 24px;
+    min-width: hl.preferred-width;
+    preferred-width: hl.preferred-width;
+    border-radius: 12px;
+    background: Theme.bg_sunken;
+    border-width: 1px;
+    border-color: Theme.border;
+
+    hl := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 5px;
+        alignment: center;
+
+        if root.icon.width > 0 : RiIcon {
+            icon_source: root.icon;
+            icon_size: 12px;
+            icon_color: root.icon_color;
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.text_muted;
+            font-size: Theme.font_badge;
+            font-family: Theme.font_mono;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// 侧栏导航项。
+export component NavItem inherits Rectangle {
+    in property <string> title;
+    in property <image> icon_source;
+    in property <string> count_text: "";
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Theme.radius_control;
+    background: root.active ? Theme.accent_soft
+        : (ta.pressed ? Theme.bg_active : (ta.has-hover ? Theme.bg_hover : transparent));
+    border-width: 1px;
+    border-color: root.active ? Theme.accent_border : transparent;
+    animate background { duration: 120ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 9px;
+        alignment: center;
+
+        RiIcon {
+            icon_source: root.icon_source;
+            icon_size: 16px;
+            icon_color: root.active ? Theme.accent : Theme.text_muted;
+        }
+
+        Text {
+            text: root.title;
+            color: root.active ? Theme.text : Theme.text_muted;
+            font-size: Theme.font_body;
+            font-weight: root.active ? 600 : 500;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+
+        if root.count_text != "" : Rectangle {
+            height: 18px;
+            min-width: cnt.preferred-width + 10px;
+            border-radius: 9px;
+            background: root.active ? Theme.accent : Theme.bg_sunken;
+
+            cnt := Text {
+                text: root.count_text;
+                color: root.active ? Theme.text_on_accent : Theme.text_muted;
+                font-size: 10px;
+                font-family: Theme.font_mono;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+/// 拨动开关。
+export component ToggleSwitch inherits Rectangle {
+    in property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled();
+
+    accessible-role: switch;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+
+    width: 38px;
+    height: 22px;
+    border-radius: 11px;
+    background: !root.enabled ? Theme.bg_sunken
+        : (root.checked ? Theme.accent : Theme.bg_active);
+    border-width: 1px;
+    border-color: root.checked ? Theme.accent : Theme.border_strong;
+    animate background { duration: 150ms; }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.toggled(); }
+    }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.checked ? Theme.text_on_accent : Theme.text_muted;
+        animate x { duration: 150ms; easing: ease-out; }
+    }
+}
+
+/// 复选框。
+export component CheckBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> checked: false;
+    callback toggled();
+
+    height: 26px;
+    min-width: hl.preferred-width;
+    preferred-width: hl.preferred-width;
+    border-radius: Theme.radius_control;
+    background: ta.has-hover ? Theme.bg_hover : transparent;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+
+    hl := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 7px;
+        alignment: center;
+
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 4px;
+            background: root.checked ? Theme.accent : Theme.bg_sunken;
+            border-width: 1px;
+            border-color: root.checked ? Theme.accent : Theme.border_strong;
+
+            if root.checked : RiIcon {
+                icon_source: @image-url("assets/icons/check-line.svg");
+                icon_size: 12px;
+                icon_color: Theme.text_on_accent;
+            }
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.font_small;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// 通用卡片容器。
 export component Card inherits Rectangle {
     background: Theme.bg_surface;
     border-color: Theme.border;
@@ -516,178 +462,175 @@ export component Card inherits Rectangle {
     border-radius: Theme.radius_card;
 }
 
-/// 段落/页面大标题。
-export component SectionTitle inherits Text {
-    color: Theme.text;
-    font-size: Theme.font_title;
-    font-weight: 700;
+/// 指标读数块。
+export component MetricBox inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <image> icon;
+    in property <color> value_color: Theme.text;
+
+    spacing: 2px;
+    min-width: 82px;
+
+    HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+
+        if root.icon.width > 0 : RiIcon {
+            icon_source: root.icon;
+            icon_size: 12px;
+            icon_color: Theme.text_faint;
+        }
+
+        Text {
+            text: root.label;
+            color: Theme.text_muted;
+            font-size: Theme.font_badge;
+            vertical-alignment: center;
+        }
+    }
+
+    Text {
+        text: root.value;
+        color: root.value_color;
+        font-size: Theme.font_metric;
+        font-family: Theme.font_mono;
+        font-weight: 700;
+    }
 }
 
-/// 进度条 / 转速百分比指示条（参考硬件仪表盘）。
+/// 百分比进度条。
 export component ProgressBar inherits Rectangle {
     in property <float> progress: 0.0; // 0..100
     in property <color> fill_color: Theme.accent;
     in property <length> bar_height: 6px;
 
     height: root.bar_height;
-    background: Theme.bg_sunken;
     border-radius: root.bar_height / 2;
+    background: Theme.bg_sunken;
     clip: true;
 
     Rectangle {
         x: 0;
         y: 0;
-        width: clamp(root.progress / 100.0, 0.0, 1.0) * parent.width;
-        height: parent.height;
-        background: root.fill_color;
+        height: 100%;
+        width: parent.width * clamp(root.progress, 0.0, 100.0) / 100.0;
         border-radius: root.bar_height / 2;
-        animate width { duration: 150ms; easing: ease-out; }
+        background: root.fill_color;
+        animate width { duration: 180ms; easing: ease-out; }
     }
 }
 
-/// 单项数据读数（标签 + 等宽数值 + 单位）。
-export component Metric inherits HorizontalLayout {
-    in property <string> label;
-    in property <string> value;
-    in property <string> unit;
-    in property <color> value_color: Theme.text;
-    in property <image> icon;
-
-    spacing: 5px;
-    alignment: LayoutAlignment.start;
-
-    if root.icon.width > 0 : VerticalLayout {
-        alignment: center;
-        Image {
-            source: root.icon;
-            colorize: Theme.text_muted;
-            width: 13px;
-            height: 13px;
-            image-fit: contain;
-        }
-    }
-
-    Text {
-        text: root.label;
-        color: Theme.text_muted;
-        font-size: Theme.font_small;
-        vertical-alignment: center;
-    }
-    text_el := Text {
-        text: root.value;
-        color: root.value_color;
-        font-family: Theme.font_mono;
-        font-size: Theme.font_body;
-        font-weight: 600;
-        vertical-alignment: center;
-    }
-    if root.unit != "" : Text {
-        text: root.unit;
-        color: Theme.text_faint;
-        font-size: Theme.font_badge;
-        vertical-alignment: center;
-    }
-}
-
-/// 搜索输入框（参考 limedl SearchInput）。
-export component SearchInput inherits Rectangle {
-    in-out property <string> text;
-    in property <string> placeholder: "搜索传感器或控制点...";
-    in property <length> input_width: 220px;
-    callback text_changed(string);
-
-    background: Theme.bg_sunken;
-    border-color: ta.has-focus ? Theme.accent : Theme.border;
-    animate border-color { duration: 120ms; }
-    border-width: 1px;
-    border-radius: Theme.radius_control;
-    height: 32px;
-    width: root.input_width;
-
-    HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 9px;
-        spacing: 7px;
-
-        VerticalLayout {
-            alignment: center;
-            width: 14px;
-            Image {
-                source: @image-url("assets/icons/search-line.svg");
-                colorize: ta.has-focus ? Theme.accent : Theme.text_faint;
-                width: 14px;
-                height: 14px;
-                image-fit: contain;
-            }
-        }
-
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            Rectangle {
-                clip: true;
-                height: 100%;
-
-                if root.text == "" : Text {
-                    text: root.placeholder;
-                    color: Theme.text_faint;
-                    font-size: Theme.font_small;
-                    vertical-alignment: center;
-                    width: 100%;
-                    height: 100%;
-                }
-
-                ta := TextInput {
-                    text <=> root.text;
-                    color: Theme.text;
-                    font-size: Theme.font_small;
-                    vertical-alignment: center;
-                    single-line: true;
-                    width: 100%;
-                    height: 100%;
-                    edited => { root.text_changed(root.text); }
-                }
-            }
-        }
-
-        if root.text != "" : VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 16px;
-                height: 16px;
-                border-radius: 8px;
-                background: clear_ta.has_hover ? Theme.bg_hover : transparent;
-                clear_ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.text = "";
-                        root.text_changed("");
-                    }
-                }
-                Image {
-                    source: @image-url("assets/icons/close-line.svg");
-                    colorize: Theme.text_muted;
-                    width: 12px;
-                    height: 12px;
-                    image-fit: contain;
-                }
-            }
-        }
-    }
-}
-
-/// 提示条 Banner（带图标与状态色调）。
+/// 提示横幅。
 export component Banner inherits Rectangle {
     in property <string> text;
-    in property <string> tone: "warning"; // warning / danger / info
+    in property <string> tone: "info";
 
-    background: root.tone == "danger" ? Theme.danger_soft
-        : (root.tone == "info" ? Theme.info_soft : Theme.warning_soft);
-    border-color: root.tone == "danger" ? Theme.danger_border
-        : (root.tone == "info" ? Theme.info_soft.darker(0.3) : Theme.warning_soft.darker(0.3));
-    border-width: 1px;
+    min-height: 36px;
     border-radius: Theme.radius_control;
-    height: max(32px, body.preferred-height + 12px);
+    border-width: 1px;
+    background: root.tone == "danger" ? Theme.danger_soft
+        : (root.tone == "warning" ? Theme.warning_soft : Theme.info_soft);
+    border-color: root.tone == "danger" ? Theme.danger_border
+        : (root.tone == "warning" ? Theme.warning.with-alpha(0.35) : Theme.info.with-alpha(0.35));
+
+    property <color> fg: root.tone == "danger" ? Theme.danger
+        : (root.tone == "warning" ? Theme.warning : Theme.info);
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 8px;
+        alignment: start;
+
+        RiIcon {
+            icon_source: root.tone == "danger" || root.tone == "warning"
+                ? @image-url("assets/icons/error-warning-line.svg")
+                : @image-url("assets/icons/information-line.svg");
+            icon_size: 15px;
+            icon_color: root.fg;
+        }
+
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.font_small;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// 空状态占位。
+export component EmptyState inherits Card {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <string> action_text: "";
+    callback action();
+
+    VerticalLayout {
+        padding: 32px;
+        spacing: 10px;
+        alignment: center;
+
+        if root.icon.width > 0 : HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px;
+                height: 48px;
+                border-radius: 24px;
+                background: Theme.bg_sunken;
+
+                RiIcon {
+                    icon_source: root.icon;
+                    icon_size: 24px;
+                    icon_color: Theme.text_muted;
+                }
+            }
+        }
+
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: Theme.font_title;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: root.detail;
+            color: Theme.text_muted;
+            font-size: Theme.font_small;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+
+        if root.action_text != "" : HorizontalLayout {
+            alignment: center;
+            padding-top: 6px;
+            PrimaryButton {
+                text: root.action_text;
+                icon: @image-url("assets/icons/play-line.svg");
+                clicked => { root.action(); }
+            }
+        }
+    }
+}
+
+/// 搜索框。
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "搜索...";
+
+    height: 32px;
+    background: Theme.bg_sunken;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.radius_control;
 
     HorizontalLayout {
         padding-left: 10px;
@@ -695,112 +638,82 @@ export component Banner inherits Rectangle {
         spacing: 8px;
         alignment: center;
 
-        VerticalLayout {
-            alignment: center;
-            Image {
-                source: root.tone == "danger" ? @image-url("assets/icons/error-warning-line.svg")
-                    : (root.tone == "info" ? @image-url("assets/icons/information-line.svg")
-                    : @image-url("assets/icons/error-warning-line.svg"));
-                colorize: root.tone == "danger" ? Theme.danger
-                    : (root.tone == "info" ? Theme.info : Theme.warning);
-                width: 15px;
-                height: 15px;
-                image-fit: contain;
+        RiIcon {
+            icon_source: @image-url("assets/icons/search-line.svg");
+            icon_size: 14px;
+            icon_color: Theme.text_muted;
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 100%;
+
+            if root.text == "" : Text {
+                x: 0;
+                width: 100%;
+                height: 100%;
+                text: root.placeholder;
+                color: Theme.text_faint;
+                font-size: Theme.font_small;
+                vertical-alignment: center;
+            }
+
+            TextInput {
+                x: 0;
+                width: 100%;
+                height: 100%;
+                text <=> root.text;
+                color: Theme.text;
+                font-size: Theme.font_small;
+                vertical-alignment: center;
             }
         }
 
-        body := Text {
-            horizontal-stretch: 1;
-            text: root.text;
-            color: root.tone == "danger" ? Theme.danger
-                : (root.tone == "info" ? Theme.info : Theme.warning);
-            font-size: Theme.font_small;
-            wrap: word-wrap;
-            vertical-alignment: center;
+        if root.text != "" : IconButton {
+            icon: @image-url("assets/icons/close-line.svg");
+            icon_size: 13px;
+            clicked => { root.text = ""; }
         }
     }
 }
 
-/// 空状态 EmptyState。
-export component EmptyState inherits VerticalLayout {
-    in property <image> icon;
-    in property <string> title;
-    in property <string> detail;
-    in property <string> action_text;
-    callback action();
+/// 参数滑块行（用于曲线参数配置）。
+export component ParamSlider inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <string> unit: "";
+    callback changed(float);
 
-    alignment: LayoutAlignment.center;
-    spacing: 8px;
-
-    if root.icon.width > 0 : VerticalLayout {
-        alignment: center;
-        Image {
-            source: root.icon;
-            colorize: Theme.text_faint;
-            width: 42px;
-            height: 42px;
-            image-fit: contain;
-        }
-    }
+    spacing: 12px;
+    height: 28px;
+    alignment: center;
 
     Text {
-        text: root.title;
-        color: Theme.text;
-        font-size: Theme.font_title;
-        font-weight: 600;
-        horizontal-alignment: center;
-    }
-    Text {
-        text: root.detail;
+        text: root.label;
         color: Theme.text_muted;
         font-size: Theme.font_small;
-        horizontal-alignment: center;
-        wrap: word-wrap;
+        width: 110px;
+        vertical-alignment: center;
     }
-    if root.action_text != "" : HorizontalLayout {
-        alignment: center;
-        PrimaryButton {
-            text: root.action_text;
-            clicked => { root.action(); }
-        }
+
+    Slider {
+        horizontal-stretch: 1;
+        minimum: root.minimum;
+        maximum: root.maximum;
+        value <=> root.value;
+        changed(v) => { root.changed(v); }
     }
-}
 
-/// 紧凑状态药丸 StatPill。
-export component StatPill inherits Rectangle {
-    in property <string> text;
-    in property <image> icon;
-    in property <color> icon_color: Theme.accent;
-    in property <color> text_color: Theme.text_muted;
-
-    height: 24px;
-    width: hl.preferred-width;
-    border-radius: 12px;
-    background: Theme.bg_surface;
-    border-color: Theme.border;
-    border-width: 1px;
-
-    hl := HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        spacing: 5px;
-        alignment: center;
-
-        if root.icon.width > 0 : Image {
-            source: root.icon;
-            colorize: root.icon_color;
-            width: 12px;
-            height: 12px;
-            image-fit: contain;
-        }
-
-        Text {
-            text: root.text;
-            color: root.text_color;
-            font-size: 11px;
-            font-weight: 500;
-            vertical-alignment: center;
-        }
+    Text {
+        text: round(root.value) + root.unit;
+        color: Theme.text;
+        font-size: Theme.font_small;
+        font-family: Theme.font_mono;
+        font-weight: 600;
+        width: 56px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
     }
 }
-

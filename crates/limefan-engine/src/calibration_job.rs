@@ -27,7 +27,7 @@ use limefan_core::{
     CalibrationProgress, CalibrationScanner, ScannerOptions,
 };
 
-use crate::engine::EngineError;
+use crate::error::EngineError;
 use crate::hardware::Hardware;
 use crate::hardware::HwSnapshot;
 

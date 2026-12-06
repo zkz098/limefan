@@ -41,4 +41,4 @@ pub use protocol::{
     ProfileDto, StatusPayload,
 };
 pub use server::{CtlHandler, CtlOutcome, CtlServer, HandlerFn};
-pub use singleton::{ENGINE_LOCK_NAME, EngineLock, LockError, LockOutcome};
+pub use singleton::{ENGINE_LOCK_NAME, EngineLock, LockError, LockOutcome, UI_LOCK_NAME, UiLock};

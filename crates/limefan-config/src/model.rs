@@ -158,7 +158,6 @@ impl LimefanConfig {
     #[must_use]
     pub fn validate(&self, hardware: &HardwareInventory) -> Vec<ConfigIssue> {
         let mut issues = Vec::new();
-
         if self.format_version > FORMAT_VERSION {
             issues.push(ConfigIssue::warning(
                 "config",
@@ -168,8 +167,15 @@ impl LimefanConfig {
                 ),
             ));
         }
+        self.validate_curves(hardware, &mut issues);
+        self.validate_custom_sensors(hardware, &mut issues);
+        self.validate_controls(hardware, &mut issues);
+        self.validate_sensor_overrides(&mut issues);
+        issues
+    }
 
-        // --- 曲线 ---
+    fn validate_curves(&self, hardware: &HardwareInventory, issues: &mut Vec<ConfigIssue>) {
+        let curve_names = self.curve_names();
         let mut seen = BTreeSet::new();
         for curve in &self.curves {
             if curve.name.trim().is_empty() {
@@ -180,7 +186,7 @@ impl LimefanConfig {
                 issues.push(ConfigIssue::error(curve.name.as_str(), "曲线名重复，只有第一个会生效"));
             }
             for source in curve.config.referenced_curves() {
-                if !self.curve_names().contains(source.as_str()) {
+                if !curve_names.contains(source.as_str()) {
                     issues.push(ConfigIssue::error(
                         curve.name.as_str(),
                         format!("引用了不存在的曲线 `{source}`"),
@@ -201,15 +207,16 @@ impl LimefanConfig {
         for index in detect_curve_cycle(self) {
             issues.push(ConfigIssue::error(self.curves[index].name.as_str(), "曲线存在循环引用"));
         }
+    }
 
-        // --- 自定义传感器 ---
-        let mut seen_custom = BTreeSet::new();
+    fn validate_custom_sensors(&self, hardware: &HardwareInventory, issues: &mut Vec<ConfigIssue>) {
+        let mut seen = BTreeSet::new();
         for sensor in &self.custom_sensors {
             if sensor.name.trim().is_empty() {
                 issues.push(ConfigIssue::error("custom_sensors", "自定义传感器必须有名字"));
                 continue;
             }
-            if !seen_custom.insert(sensor.name.clone()) {
+            if !seen.insert(sensor.name.clone()) {
                 issues.push(ConfigIssue::error(sensor.name.as_str(), "自定义传感器名重复，只有第一个会生效"));
             }
             for source in sensor.config.sources() {
@@ -227,66 +234,73 @@ impl LimefanConfig {
                 "自定义传感器存在循环引用",
             ));
         }
+    }
 
-        // --- 控制点 ---
-        let mut seen_controls = BTreeSet::new();
+    fn validate_controls(&self, hardware: &HardwareInventory, issues: &mut Vec<ConfigIssue>) {
+        let curve_names = self.curve_names();
+        let mut seen = BTreeSet::new();
         for control in &self.controls {
             if control.id.trim().is_empty() {
                 issues.push(ConfigIssue::error("controls", "控制点必须有 id"));
                 continue;
             }
-            if !seen_controls.insert(control.id.clone()) {
+            if !seen.insert(control.id.clone()) {
                 issues.push(ConfigIssue::error(control.id.clone(), "同一个控制点被配置了多次"));
             }
-            if !hardware.controls.contains(&control.id) {
-                issues.push(ConfigIssue::warning(control.id.clone(), "当前硬件上找不到这个控制点"));
+            self.validate_single_control(control, &curve_names, hardware, issues);
+        }
+    }
+
+    fn validate_single_control(
+        &self,
+        control: &limefan_core::ControlConfig,
+        curve_names: &BTreeSet<&str>,
+        hardware: &HardwareInventory,
+        issues: &mut Vec<ConfigIssue>,
+    ) {
+        if !hardware.controls.contains(&control.id) {
+            issues.push(ConfigIssue::warning(control.id.clone(), "当前硬件上找不到这个控制点"));
+        }
+        match &control.curve {
+            Some(name) if !curve_names.contains(name.as_str()) => {
+                issues.push(ConfigIssue::error(control.id.clone(), format!("绑定了不存在的曲线 `{name}`")));
             }
-            match &control.curve {
-                Some(name) if !self.curve_names().contains(name.as_str()) => {
-                    issues
-                        .push(ConfigIssue::error(control.id.clone(), format!("绑定了不存在的曲线 `{name}`")));
-                }
-                None if control.enabled && !control.manual => {
-                    issues.push(ConfigIssue::warning(
-                        control.id.clone(),
-                        "已启用但没有绑定曲线，且不是手动模式；该控制点不会生效",
-                    ));
-                }
-                _ => {}
-            }
-            if control.stop_percent > control.start_percent {
-                issues.push(ConfigIssue::error(control.id.clone(), "stop_percent 不能大于 start_percent"));
-            }
-            if control.calibration.len() == 1 {
-                issues.push(ConfigIssue::warning(control.id.clone(), "校准至少需要 2 个点才能启用 RPM 模式"));
-            }
-            if let Some(rpm) = &control.paired_rpm
-                && !hardware.rpms.contains(rpm)
-            {
+            None if control.enabled && !control.manual => {
                 issues.push(ConfigIssue::warning(
                     control.id.clone(),
-                    format!("配对的转速传感器 `{rpm}` 不存在"),
+                    "已启用但没有绑定曲线，且不是手动模式；该控制点不会生效",
                 ));
             }
-            if let Some(percent) = control.failsafe_percent
-                && !(0.0..=100.0).contains(&percent)
-            {
-                issues.push(ConfigIssue::error(control.id.clone(), "failsafe_percent 必须落在 0..=100"));
-            }
+            _ => {}
         }
+        if control.stop_percent > control.start_percent {
+            issues.push(ConfigIssue::error(control.id.clone(), "stop_percent 不能大于 start_percent"));
+        }
+        if control.calibration.len() == 1 {
+            issues.push(ConfigIssue::warning(control.id.clone(), "校准至少需要 2 个点才能启用 RPM 模式"));
+        }
+        if let Some(rpm) = &control.paired_rpm
+            && !hardware.rpms.contains(rpm)
+        {
+            issues.push(ConfigIssue::warning(control.id.clone(), format!("配对的转速传感器 `{rpm}` 不存在")));
+        }
+        if let Some(percent) = control.failsafe_percent
+            && !(0.0..=100.0).contains(&percent)
+        {
+            issues.push(ConfigIssue::error(control.id.clone(), "failsafe_percent 必须落在 0..=100"));
+        }
+    }
 
-        // --- 传感器定制 ---
-        let mut seen_overrides = BTreeSet::new();
+    fn validate_sensor_overrides(&self, issues: &mut Vec<ConfigIssue>) {
+        let mut seen = BTreeSet::new();
         for entry in &self.sensor_overrides {
-            if !seen_overrides.insert(entry.id.clone()) {
+            if !seen.insert(entry.id.clone()) {
                 issues.push(ConfigIssue::warning(
                     entry.id.clone(),
                     "同一个传感器的定制出现了多次，只有第一个会生效",
                 ));
             }
         }
-
-        issues
     }
 
     #[must_use]
@@ -302,14 +316,16 @@ fn validate_curve_shape(curve: &CurveEntry) -> Vec<ConfigIssue> {
     let mut issues = Vec::new();
     let name = curve.name.as_str();
     match &curve.config {
-        CurveConfig::Linear(cfg) => {
-            if cfg.max_temp <= cfg.min_temp {
-                issues.push(ConfigIssue::error(name, "max_temp 必须大于 min_temp"));
-            }
-            if let Some(message) = scale_warning(cfg.min_speed, cfg.max_speed) {
-                issues.push(ConfigIssue::warning(name, message));
-            }
-        }
+        CurveConfig::Linear(cfg) => validate_temp_speed_range(
+            name,
+            cfg.min_temp,
+            cfg.max_temp,
+            "min_temp",
+            "max_temp",
+            cfg.min_speed,
+            cfg.max_speed,
+            &mut issues,
+        ),
         CurveConfig::Graph(cfg) => {
             if cfg.points.len() < 2 {
                 issues.push(ConfigIssue::error(name, "graph 曲线至少需要 2 个点"));
@@ -318,14 +334,16 @@ fn validate_curve_shape(curve: &CurveEntry) -> Vec<ConfigIssue> {
                 issues.push(ConfigIssue::error(name, "graph 曲线存在无效点"));
             }
         }
-        CurveConfig::Trigger(cfg) => {
-            if cfg.load_temp <= cfg.idle_temp {
-                issues.push(ConfigIssue::error(name, "load_temp 必须大于 idle_temp"));
-            }
-            if let Some(message) = scale_warning(cfg.idle_speed, cfg.load_speed) {
-                issues.push(ConfigIssue::warning(name, message));
-            }
-        }
+        CurveConfig::Trigger(cfg) => validate_temp_speed_range(
+            name,
+            cfg.idle_temp,
+            cfg.load_temp,
+            "idle_temp",
+            "load_temp",
+            cfg.idle_speed,
+            cfg.load_speed,
+            &mut issues,
+        ),
         CurveConfig::Auto(cfg) => {
             if cfg.load_temp <= cfg.idle_temp {
                 issues.push(ConfigIssue::error(name, "load_temp 必须大于 idle_temp"));
@@ -337,23 +355,37 @@ fn validate_curve_shape(curve: &CurveEntry) -> Vec<ConfigIssue> {
                 issues.push(ConfigIssue::error(name, "step 必须大于 0"));
             }
         }
-        CurveConfig::Flat(cfg) => {
-            if !cfg.percent.is_finite() {
-                issues.push(ConfigIssue::error(name, "percent 必须是有限值"));
-            }
+        CurveConfig::Flat(cfg) if !cfg.percent.is_finite() => {
+            issues.push(ConfigIssue::error(name, "percent 必须是有限值"));
         }
-        CurveConfig::Mix(cfg) => {
-            if cfg.curves.is_empty() {
-                issues.push(ConfigIssue::warning(name, "mix 曲线没有引用任何曲线"));
-            }
+        CurveConfig::Mix(cfg) if cfg.curves.is_empty() => {
+            issues.push(ConfigIssue::warning(name, "mix 曲线没有引用任何曲线"));
         }
-        CurveConfig::Sync(cfg) => {
-            if cfg.control.is_empty() {
-                issues.push(ConfigIssue::warning(name, "sync 曲线没有选择控制点"));
-            }
+        CurveConfig::Sync(cfg) if cfg.control.is_empty() => {
+            issues.push(ConfigIssue::warning(name, "sync 曲线没有选择控制点"));
         }
+        CurveConfig::Flat(_) | CurveConfig::Mix(_) | CurveConfig::Sync(_) => {}
     }
     issues
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_temp_speed_range(
+    name: &str,
+    low_temp: f32,
+    high_temp: f32,
+    low_label: &str,
+    high_label: &str,
+    low_speed: f32,
+    high_speed: f32,
+    issues: &mut Vec<ConfigIssue>,
+) {
+    if high_temp <= low_temp {
+        issues.push(ConfigIssue::error(name, format!("{high_label} 必须大于 {low_label}")));
+    }
+    if let Some(message) = scale_warning(low_speed, high_speed) {
+        issues.push(ConfigIssue::warning(name, message));
+    }
 }
 
 fn scale_warning(low: f32, high: f32) -> Option<String> {

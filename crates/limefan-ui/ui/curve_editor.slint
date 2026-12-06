@@ -1,203 +1,273 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 曲线编辑器。
-//
-// 几何由 Rust 侧 `curve_path::svg_path` 算好通过 `curve-path` 传进来。
-// 视图层负责绘制坐标网格、刻度、曲线、拖拽手柄与实时工作状态点。
+// 曲线编辑器：
+// 1. 坐标轴刻度放在独立边栏（Y 轴左侧、X 轴底部），不与曲线画布重叠；
+// 2. 拖拽手柄使用 `(self.x + ta.mouse-x) / canvas.width` 计算画布绝对位置，消除坐标跳变；
+// 3. 右键手柄删点，点击空白画布加点，支持只读预览模式（非 Graph 曲线）。
 
 import { Theme } from "theme.slint";
-
-/// 曲线上的一个点。坐标是归一化的 0..1（横轴 = 温度，纵轴 = 占空比）。
-export struct CurvePoint {
-    x: float,
-    y: float,
-}
+import { CurvePoint } from "types.slint";
 
 export component CurveEditor inherits Rectangle {
-    /// 曲线点（归一化）。
     in property <[CurvePoint]> points;
-    /// 由 Rust 算好的 SVG path。
     in property <string> curve_path;
-    /// 曲线输入（温度）当前归一化值 0..1 —— 画一条竖直参考线。
     in property <float> input_position: -1.0;
-    /// 曲线输出（占空比）当前归一化值 0..1 —— 画一个水平参考线和交叉工作点。
     in property <float> output_position: -1.0;
-    /// 横轴的范围（摄氏度），用于刻度标签。
     in property <float> temp_min: 20.0;
     in property <float> temp_max: 100.0;
-    /// 拖动某个点时回调：索引 + 归一化坐标。
+    in property <bool> editable: true;
+
     callback point_moved(int, float, float);
-    /// 空白处点击：加一个点（归一化坐标）。
     callback point_added(float, float);
-    /// 右键某个点：删掉它。
     callback point_removed(int);
-    /// 尺寸变化：Rust 拿它重算 path。
     callback resized(length, length);
 
-    background: Theme.bg_sunken;
+    background: Theme.bg_surface;
     border-color: Theme.border;
     border-width: 1px;
     border-radius: Theme.radius_card;
-    clip: true;
 
-    changed width => { root.resized(root.width, root.height); }
-    changed height => { root.resized(root.width, root.height); }
+    VerticalLayout {
+        padding: 12px;
+        spacing: 4px;
 
-    // ------------------------------------------------------------ 背景坐标网格
-    // 竖网格线（温度分度）
-    for i in 5 : Rectangle {
-        x: (i + 1) * parent.width / 6;
-        y: 0;
-        width: 1px;
-        height: parent.height;
-        background: Theme.border;
-        opacity: 0.4;
-    }
-    // 横网格线（转速百分比分度）
-    for i in 4 : Rectangle {
-        x: 0;
-        y: (i + 1) * parent.height / 5;
-        width: parent.width;
-        height: 1px;
-        background: Theme.border;
-        opacity: 0.4;
-    }
+        // 上半部分：Y 轴 + 绘图画布
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 6px;
 
-    // ------------------------------------------------------------ 坐标轴刻度文字
-    // 纵轴刻度（占空比 20%, 40%, 60%, 80%, 100%）
-    Text {
-        x: 8px;
-        y: 6px;
-        text: "100%";
-        color: Theme.text_faint;
-        font-family: Theme.font_mono;
-        font-size: 10px;
-        font-weight: 500;
-    }
-    Text {
-        x: 8px;
-        y: parent.height * 0.2 - 7px;
-        text: "80%";
-        color: Theme.text_faint;
-        font-family: Theme.font_mono;
-        font-size: 10px;
-    }
-    Text {
-        x: 8px;
-        y: parent.height * 0.4 - 7px;
-        text: "60%";
-        color: Theme.text_faint;
-        font-family: Theme.font_mono;
-        font-size: 10px;
-    }
-    Text {
-        x: 8px;
-        y: parent.height * 0.6 - 7px;
-        text: "40%";
-        color: Theme.text_faint;
-        font-family: Theme.font_mono;
-        font-size: 10px;
-    }
-    Text {
-        x: 8px;
-        y: parent.height * 0.8 - 7px;
-        text: "20%";
-        color: Theme.text_faint;
-        font-family: Theme.font_mono;
-        font-size: 10px;
-    }
-
-    // 横轴刻度（温度）
-    for i in 5 : Text {
-        x: (i + 1) * parent.width / 6 - 20px;
-        y: parent.height - 18px;
-        width: 40px;
-        text: round(root.temp_min + (i + 1) * (root.temp_max - root.temp_min) / 6) + "°C";
-        color: Theme.text_faint;
-        font-family: Theme.font_mono;
-        font-size: 10px;
-        horizontal-alignment: center;
-    }
-
-    // ------------------------------------------------------------ 实时工作状态线
-    // 实时温度输入竖线
-    if root.input_position >= 0.0 : Rectangle {
-        x: root.input_position * parent.width - 0.5px;
-        y: 0;
-        width: 1px;
-        height: parent.height;
-        background: Theme.info;
-        opacity: 0.65;
-    }
-
-    // 实时转速输出水平线
-    if root.output_position >= 0.0 : Rectangle {
-        x: 0;
-        y: (1.0 - root.output_position) * parent.height - 0.5px;
-        width: parent.width;
-        height: 1px;
-        background: Theme.info;
-        opacity: 0.4;
-    }
-
-    // ------------------------------------------------------------ 曲线主体
-    Path {
-        width: 100%;
-        height: 100%;
-        commands: root.curve_path;
-        fill: transparent;
-        stroke: Theme.accent;
-        stroke-width: 2.5px;
-    }
-
-    // ------------------------------------------------------------ 实时交叉工作点
-    if root.output_position >= 0.0 && root.input_position >= 0.0 : Rectangle {
-        x: root.input_position * parent.width - 6px;
-        y: (1.0 - root.output_position) * parent.height - 6px;
-        width: 12px;
-        height: 12px;
-        border-radius: 6px;
-        background: Theme.info;
-        border-color: Theme.text_on_accent;
-        border-width: 2px;
-    }
-
-    // 空白处点击添加控制点（放在手柄下方，手柄浮于上方优先响应拖拽与删除）
-    blank_ta := TouchArea {
-        clicked => {
-            root.point_added(
-                clamp(self.mouse-x / root.width, 0.0, 1.0),
-                clamp(1.0 - self.mouse-y / root.height, 0.0, 1.0),
-            );
-        }
-    }
-
-    // ------------------------------------------------------------ 可拖动手柄
-    for point[i] in root.points : handle_rect := Rectangle {
-        x: point.x * parent.width - 7px;
-        y: (1.0 - point.y) * parent.height - 7px;
-        width: 14px;
-        height: 14px;
-        border-radius: 7px;
-        background: handle_ta.has_hover ? Theme.accent_hover : Theme.bg_surface;
-        border-color: Theme.accent;
-        border-width: 2.5px;
-        animate background, border-color { duration: 100ms; }
-
-        handle_ta := TouchArea {
-            mouse-cursor: pointer;
-            moved => {
-                root.point_moved(
-                    i,
-                    clamp((handle_rect.x + self.mouse-x) / root.width, 0.0, 1.0),
-                    clamp(1.0 - (handle_rect.y + self.mouse-y) / root.height, 0.0, 1.0),
-                );
+            // Y 轴刻度边栏（独立于画布，绝不遮挡曲线）
+            Rectangle {
+                width: 36px;
+                Text {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    text: "100%";
+                    color: Theme.text_faint;
+                    font-family: Theme.font_mono;
+                    font-size: 10px;
+                    horizontal-alignment: right;
+                }
+                Text {
+                    x: 0;
+                    y: parent.height * 0.25 - 6px;
+                    width: 100%;
+                    text: "75%";
+                    color: Theme.text_faint;
+                    font-family: Theme.font_mono;
+                    font-size: 10px;
+                    horizontal-alignment: right;
+                }
+                Text {
+                    x: 0;
+                    y: parent.height * 0.5 - 6px;
+                    width: 100%;
+                    text: "50%";
+                    color: Theme.text_faint;
+                    font-family: Theme.font_mono;
+                    font-size: 10px;
+                    horizontal-alignment: right;
+                }
+                Text {
+                    x: 0;
+                    y: parent.height * 0.75 - 6px;
+                    width: 100%;
+                    text: "25%";
+                    color: Theme.text_faint;
+                    font-family: Theme.font_mono;
+                    font-size: 10px;
+                    horizontal-alignment: right;
+                }
+                Text {
+                    x: 0;
+                    y: parent.height - 12px;
+                    width: 100%;
+                    text: "0%";
+                    color: Theme.text_faint;
+                    font-family: Theme.font_mono;
+                    font-size: 10px;
+                    horizontal-alignment: right;
+                }
             }
-            pointer-event(event) => {
-                if event.button == PointerEventButton.right && event.kind == PointerEventKind.up {
-                    root.point_removed(i);
+
+            // 绘图画布
+            canvas := Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.bg_sunken;
+                border-color: Theme.border;
+                border-width: 1px;
+                border-radius: Theme.radius_control;
+                clip: true;
+
+                changed width => { root.resized(canvas.width, canvas.height); }
+                changed height => { root.resized(canvas.width, canvas.height); }
+
+                // 网格线
+                for i in 3 : Rectangle {
+                    x: (i + 1) * canvas.width / 4;
+                    y: 0;
+                    width: 1px;
+                    height: canvas.height;
+                    background: Theme.border;
+                    opacity: 0.45;
+                }
+                for i in 3 : Rectangle {
+                    x: 0;
+                    y: (i + 1) * canvas.height / 4;
+                    width: canvas.width;
+                    height: 1px;
+                    background: Theme.border;
+                    opacity: 0.45;
+                }
+
+                // 空白处点击加点（放在 Path 与手柄之下）
+                if root.editable : TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: crosshair;
+                    clicked => {
+                        if canvas.width > 0px && canvas.height > 0px {
+                            root.point_added(
+                                clamp(self.mouse-x / canvas.width, 0.0, 1.0),
+                                clamp(1.0 - self.mouse-y / canvas.height, 0.0, 1.0)
+                            );
+                        }
+                    }
+                }
+
+                // 实时输入温度竖线 & 输出水平线
+                if root.input_position >= 0.0 : Rectangle {
+                    x: root.input_position * canvas.width - 0.5px;
+                    y: 0;
+                    width: 1px;
+                    height: canvas.height;
+                    background: Theme.info;
+                    opacity: 0.65;
+                }
+                if root.output_position >= 0.0 : Rectangle {
+                    x: 0;
+                    y: (1.0 - root.output_position) * canvas.height - 0.5px;
+                    width: canvas.width;
+                    height: 1px;
+                    background: Theme.info;
+                    opacity: 0.45;
+                }
+
+                // 曲线折线
+                Path {
+                    width: 100%;
+                    height: 100%;
+                    commands: root.curve_path;
+                    fill: transparent;
+                    stroke: Theme.accent;
+                    stroke-width: 2.5px;
+                }
+
+                // 实时工作点
+                if root.input_position >= 0.0 && root.output_position >= 0.0 : Rectangle {
+                    x: root.input_position * canvas.width - 6px;
+                    y: (1.0 - root.output_position) * canvas.height - 6px;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: Theme.info;
+                    border-width: 2px;
+                    border-color: Theme.bg_surface;
+                }
+
+                // 可拖拽控制点手柄（仅 Graph 可编辑时可拖动）
+                for pt[idx] in root.points : handle := Rectangle {
+                    property <bool> dragging: false;
+                    x: pt.x * canvas.width - 9px;
+                    y: (1.0 - pt.y) * canvas.height - 9px;
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: transparent;
+
+                    // 视觉圆点
+                    Rectangle {
+                        x: 3px;
+                        y: 3px;
+                        width: 12px;
+                        height: 12px;
+                        border-radius: 6px;
+                        background: handle.dragging || hta.has-hover ? Theme.accent_hover : Theme.accent;
+                        border-width: 2px;
+                        border-color: Theme.bg_surface;
+                    }
+
+                    hta := TouchArea {
+                        enabled: root.editable;
+                        mouse-cursor: root.editable ? grab : default;
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down {
+                                if event.button == PointerEventButton.right {
+                                    root.point_removed(idx);
+                                } else if event.button == PointerEventButton.left {
+                                    handle.dragging = true;
+                                }
+                            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                                handle.dragging = false;
+                            }
+                        }
+                        moved => {
+                            if handle.dragging && canvas.width > 0px && canvas.height > 0px {
+                                root.point_moved(
+                                    idx,
+                                    clamp((handle.x + self.mouse-x) / canvas.width, 0.0, 1.0),
+                                    clamp(1.0 - (handle.y + self.mouse-y) / canvas.height, 0.0, 1.0)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 下半部分：X 轴温度刻度边栏
+        HorizontalLayout {
+            height: 18px;
+            spacing: 6px;
+
+            // 与左侧 Y 轴对齐的占位
+            Rectangle { width: 36px; }
+
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                alignment: space-between;
+
+                Text {
+                    text: round(root.temp_min) + " °C";
+                    color: Theme.text_faint;
+                    font-family: Theme.font_mono;
+                    font-size: 10px;
+                }
+                Text {
+                    text: round(root.temp_min + (root.temp_max - root.temp_min) * 0.25) + " °C";
+                    color: Theme.text_faint;
+                    font-family: Theme.font_mono;
+                    font-size: 10px;
+                }
+                Text {
+                    text: round(root.temp_min + (root.temp_max - root.temp_min) * 0.5) + " °C";
+                    color: Theme.text_faint;
+                    font-family: Theme.font_mono;
+                    font-size: 10px;
+                }
+                Text {
+                    text: round(root.temp_min + (root.temp_max - root.temp_min) * 0.75) + " °C";
+                    color: Theme.text_faint;
+                    font-family: Theme.font_mono;
+                    font-size: 10px;
+                }
+                Text {
+                    text: round(root.temp_max) + " °C";
+                    color: Theme.text_faint;
+                    font-family: Theme.font_mono;
+                    font-size: 10px;
                 }
             }
         }
     }
 }
-

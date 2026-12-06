@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 控制点页面：展示所有风扇/水泵控制点、实时读数、手动调速、校准与交还固件。
+
+import { ScrollView, Slider } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ControlRow, Notice, CalibrationBanner } from "../types.slint";
+import {
+    RiIcon, PrimaryButton, SecondaryButton, DangerButton,
+    ToggleSwitch, CheckBox, Badge, Card, MetricBox, ProgressBar, Banner, EmptyState,
+} from "../components.slint";
+
+component ControlCard inherits Card {
+    in property <ControlRow> info;
+    in property <bool> calibrating_busy: false;
+
+    callback toggled();
+    callback manual(float);
+    callback restore();
+    callback edit_curve();
+    callback calibrate();
+
+    background: root.info.enabled ? Theme.bg_surface : Theme.bg_surface.with-alpha(0.7);
+    border-color: root.info.external_override ? Theme.danger_border
+        : (root.info.manual ? Theme.warning.with-alpha(0.45) : Theme.border);
+
+    VerticalLayout {
+        padding: Theme.gap_card;
+        spacing: 12px;
+
+        // 首行：图标 + 名称/ID + 状态徽章 + 操作按钮 + 开关
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: center;
+
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 8px;
+                background: !root.info.enabled ? Theme.bg_sunken
+                    : (root.info.external_override ? Theme.danger_soft
+                    : (root.info.manual ? Theme.warning_soft : Theme.accent_soft));
+
+                RiIcon {
+                    icon_source: @image-url("../assets/icons/windy-line.svg");
+                    icon_size: 18px;
+                    icon_color: !root.info.enabled ? Theme.text_faint
+                        : (root.info.external_override ? Theme.danger
+                        : (root.info.manual ? Theme.warning : Theme.accent));
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+                alignment: center;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    Text {
+                        text: root.info.name;
+                        color: root.info.enabled ? Theme.text : Theme.text_muted;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Badge {
+                        text: root.info.status_text;
+                        tone: root.info.status_tone;
+                        show_dot: true;
+                    }
+
+                    if root.info.curve != "" : Badge {
+                        text: root.info.curve;
+                        tone: "neutral";
+                        icon: @image-url("../assets/icons/line-chart-line.svg");
+                    }
+                }
+
+                Text {
+                    text: root.info.id;
+                    color: Theme.text_faint;
+                    font-size: 10px;
+                    font-family: Theme.font_mono;
+                }
+            }
+
+            if root.info.manual : SecondaryButton {
+                text: @tr("交还固件");
+                icon: @image-url("../assets/icons/restart-line.svg");
+                clicked => { root.restore(); }
+            }
+
+            SecondaryButton {
+                text: @tr("校准");
+                icon: @image-url("../assets/icons/rocket-line.svg");
+                enabled: !root.calibrating_busy;
+                clicked => { root.calibrate(); }
+            }
+
+            SecondaryButton {
+                text: @tr("改曲线");
+                icon: @image-url("../assets/icons/line-chart-line.svg");
+                enabled: root.info.curve != "";
+                clicked => { root.edit_curve(); }
+            }
+
+            ToggleSwitch {
+                checked: root.info.enabled;
+                toggled => { root.toggled(); }
+            }
+        }
+
+        // 次行：占空比进度条 + 核心指标
+        ProgressBar {
+            progress: root.info.command < 0.0 ? 0.0 : root.info.command;
+            fill_color: !root.info.enabled ? Theme.text_faint
+                : (root.info.manual ? Theme.warning : Theme.accent);
+            bar_height: 5px;
+        }
+
+        HorizontalLayout {
+            spacing: 20px;
+
+            MetricBox {
+                label: @tr("目标指令");
+                value: root.info.command < 0 ? "—" : round(root.info.command) + "%";
+                icon: @image-url("../assets/icons/dashboard-3-line.svg");
+                value_color: root.info.enabled ? Theme.text : Theme.text_muted;
+            }
+            MetricBox {
+                label: @tr("硬件反馈");
+                value: root.info.hardware < 0 ? "—" : round(root.info.hardware) + "%";
+                icon: @image-url("../assets/icons/cpu-line.svg");
+                value_color: root.info.external_override ? Theme.warning
+                    : (root.info.enabled ? Theme.text : Theme.text_muted);
+            }
+            MetricBox {
+                label: @tr("实测转速");
+                value: root.info.rpm < 0 ? "读不到" : round(root.info.rpm) + " rpm";
+                icon: @image-url("../assets/icons/speed-up-line.svg");
+                value_color: root.info.enabled ? Theme.text : Theme.text_muted;
+            }
+        }
+
+        // 尾行：手动占空比滑块
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: center;
+
+            Text {
+                text: @tr("手动占空比");
+                color: Theme.text_muted;
+                font-size: Theme.font_small;
+                vertical-alignment: center;
+            }
+
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 0;
+                maximum: 100;
+                value: root.info.manual_percent;
+                released(val) => { root.manual(round(val)); }
+            }
+
+            Text {
+                text: round(root.info.manual_percent) + "%";
+                color: root.info.manual ? Theme.warning : Theme.text_muted;
+                font-size: Theme.font_small;
+                font-family: Theme.font_mono;
+                font-weight: 700;
+                width: 42px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component ControlsPage inherits VerticalLayout {
+    in property <bool> connected: false;
+    in property <[ControlRow]> controls;
+    in property <[Notice]> notices;
+    in property <CalibrationBanner> calibration;
+    in-out property <bool> only_enabled: false;
+
+    callback control_toggled(string, bool);
+    callback control_manual(string, float);
+    callback control_restore(string);
+    callback control_edit_curve(string);
+    callback calibration_requested(string, bool);
+    callback calibration_cancelled();
+    callback restore_all();
+    callback connect_requested();
+
+    padding: Theme.gap_page;
+    spacing: 12px;
+
+    // 顶部栏
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: center;
+
+        Text {
+            text: "风扇与水泵列表 (" + root.controls.length + ")";
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        CheckBox {
+            text: @tr("只看已启用");
+            checked: root.only_enabled;
+            toggled => { root.only_enabled = !root.only_enabled; }
+        }
+
+        if root.connected && root.controls.length > 0 : SecondaryButton {
+            text: @tr("全部交还固件");
+            icon: @image-url("../assets/icons/restart-line.svg");
+            clicked => { root.restore_all(); }
+        }
+    }
+
+    // 后端警告/错误横幅
+    for notice in root.notices : Banner {
+        text: notice.text;
+        tone: notice.tone;
+    }
+
+    // 正在校准横幅
+    if root.calibration.active : Card {
+        background: Theme.info_soft;
+        border-color: Theme.info.with-alpha(0.4);
+
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 12px;
+            alignment: center;
+
+            RiIcon {
+                icon_source: @image-url("../assets/icons/rocket-line.svg");
+                icon_size: 18px;
+                icon_color: Theme.info;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+
+                Text {
+                    text: "正在校准 " + root.calibration.control + " · " + root.calibration.stage
+                        + "（当前 " + root.calibration.current_percent + "%，已记录 " + root.calibration.recorded_points + " 点）";
+                    color: Theme.text;
+                    font-size: Theme.font_small;
+                    font-weight: 600;
+                }
+
+                ProgressBar {
+                    progress: root.calibration.current_percent;
+                    fill_color: Theme.info;
+                    bar_height: 4px;
+                }
+            }
+
+            DangerButton {
+                text: @tr("取消校准");
+                icon: @image-url("../assets/icons/close-line.svg");
+                clicked => { root.calibration_cancelled(); }
+            }
+        }
+    }
+
+    // 空状态
+    if root.controls.length == 0 : EmptyState {
+        vertical-stretch: 1;
+        icon: @image-url("../assets/icons/windy-line.svg");
+        title: root.connected ? @tr("暂无可用的控制点") : @tr("特权服务未运行");
+        detail: root.connected
+            ? "当前配置中没有识别到控制点。可运行 `limefan hardware adopt` 按本机硬件重新生成配置。"
+            : "控制环由后台 limefan-service 提供。点击下方启动临时引擎体验，或通过 `limefan service install` 安装开机自启。";
+        action_text: root.connected ? "" : @tr("启动临时引擎");
+        action => { root.connect_requested(); }
+    }
+
+    // 控制点卡片列表
+    if root.controls.length > 0 : ScrollView {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            spacing: 10px;
+            padding-right: 6px;
+            padding-bottom: 12px;
+
+            for entry in root.controls : ControlCard {
+                visible: !root.only_enabled || entry.enabled;
+                info: entry;
+                calibrating_busy: root.calibration.active;
+                toggled => { root.control_toggled(entry.id, !entry.enabled); }
+                manual(val) => { root.control_manual(entry.id, val); }
+                restore => { root.control_restore(entry.id); }
+                edit_curve => { root.control_edit_curve(entry.curve); }
+                calibrate => { root.calibration_requested(entry.id, true); }
+            }
+        }
+    }
+}
