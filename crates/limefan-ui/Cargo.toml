@@ -21,6 +21,7 @@ limefan-engine = { workspace = true }
 limefan-ctl = { workspace = true }
 limefan-ipc = { workspace = true }
 serde_json = { workspace = true }
+sigilup = { workspace = true }
 slint = { workspace = true }
 
 [build-dependencies]
@@ -30,4 +31,5 @@ slint-build = { workspace = true }
 winresource = "0.1"
 
 [dev-dependencies]
+sigilup = { version = "0.1.5", default-features = false, features = ["blocking", "sign"] }
 tempfile = { workspace = true }

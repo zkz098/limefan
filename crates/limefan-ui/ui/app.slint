@@ -85,6 +85,13 @@ export component MainWindow inherits Window {
     in-out property <string> sensor_search: "";
     in-out property <bool> show_new_curve_dialog: false;
 
+    // ---- 安装版自更新状态 ----
+    in-out property <string> app_version: "";
+    in-out property <bool> update_busy: false;
+    in-out property <bool> update_available: false;
+    in-out property <string> update_latest_version: "";
+    in-out property <string> update_status: "";
+
     // ---- 回调 ----
     callback control_toggled(string, bool);
     callback control_manual(string, float);
@@ -118,6 +125,8 @@ export component MainWindow inherits Window {
     callback language_changed(string);
     callback connect_requested();
     callback shutdown_requested();
+    callback check_update_requested();
+    callback install_update_requested();
     callback refresh();
 
     HorizontalLayout {
@@ -423,6 +432,11 @@ export component MainWindow inherits Window {
                     profiles: root.profiles;
                     minimize_to_tray <=> root.minimize_to_tray;
                     language: root.language;
+                    app_version: root.app_version;
+                    update_busy: root.update_busy;
+                    update_available: root.update_available;
+                    update_latest_version: root.update_latest_version;
+                    update_status: root.update_status;
 
                     theme_changed(m) => { root.theme_changed(m); }
                     language_changed(lang) => {
@@ -434,6 +448,8 @@ export component MainWindow inherits Window {
                     restore_all => { root.restore_all(); }
                     connect_requested => { root.connect_requested(); }
                     shutdown_requested => { root.shutdown_requested(); }
+                    check_update_requested => { root.check_update_requested(); }
+                    install_update_requested => { root.install_update_requested(); }
                 }
             }
         }

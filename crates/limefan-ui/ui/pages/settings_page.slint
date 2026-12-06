@@ -15,6 +15,11 @@ export component SettingsPage inherits ScrollView {
     in property <[ProfileRow]> profiles;
     in-out property <bool> minimize_to_tray: true;
     in property <string> language: "zh-CN";
+    in property <string> app_version: "";
+    in property <bool> update_busy: false;
+    in property <bool> update_available: false;
+    in property <string> update_latest_version: "";
+    in property <string> update_status: "";
 
     callback theme_changed(int); // 0: System, 1: Light, 2: Dark
     callback language_changed(string);
@@ -23,6 +28,8 @@ export component SettingsPage inherits ScrollView {
     callback restore_all();
     callback connect_requested();
     callback shutdown_requested();
+    callback check_update_requested();
+    callback install_update_requested();
 
     VerticalLayout {
         padding: Theme.gap_page;
@@ -209,7 +216,52 @@ export component SettingsPage inherits ScrollView {
             }
         }
 
-        // 4. 关于
+        // 4. 软件更新（安装版 sigilup）
+        Card {
+            VerticalLayout {
+                padding: Theme.gap_card;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    RiIcon { icon_source: @image-url("../assets/icons/rocket-line.svg"); icon_color: Theme.accent; }
+                    Text { text: @tr("软件更新"); color: Theme.text; font-size: 14px; font-weight: 700; }
+                    if root.update_available : Badge {
+                        text: "v" + root.update_latest_version;
+                        tone: "accent";
+                    }
+                }
+
+                Text {
+                    text: "当前版本：" + (root.app_version != "" ? ("v" + root.app_version) : "—")
+                        + (root.update_status != "" ? (" · " + root.update_status) : "");
+                    color: Theme.text_muted;
+                    font-size: Theme.font_small;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    SecondaryButton {
+                        text: @tr("检查更新");
+                        icon: @image-url("../assets/icons/refresh-line.svg");
+                        enabled: !root.update_busy;
+                        clicked => { root.check_update_requested(); }
+                    }
+
+                    if root.update_available : PrimaryButton {
+                        text: "下载并安装 v" + root.update_latest_version;
+                        icon: @image-url("../assets/icons/rocket-line.svg");
+                        enabled: !root.update_busy;
+                        clicked => { root.install_update_requested(); }
+                    }
+                }
+            }
+        }
+
+        // 5. 关于
         Card {
             VerticalLayout {
                 padding: Theme.gap_card;

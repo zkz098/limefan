@@ -8,12 +8,14 @@
 //! 4. 所有用户操作通过 `Bridge` 发给引擎，曲线点位拖拽即时重绘 `curve_path`。
 
 use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use limefan_ctl::{LockError, UiLock};
 use limefan_ui::bridge::{Bridge, UiCommand, Update};
 use limefan_ui::curve_path::{NormPoint, svg_path};
 use limefan_ui::ui::{MainWindow, Notice, SensorRow, Theme, TrayIcon};
+use limefan_ui::updater::{self, CheckOutcome};
 use limefan_ui::view_model;
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, VecModel};
 
@@ -34,6 +36,7 @@ fn main() -> Result<(), slint::PlatformError> {
     };
 
     let window = MainWindow::new()?;
+    window.set_app_version(env!("CARGO_PKG_VERSION").into());
     let tray = TrayIcon::new()?;
     let _ = tray.show();
 
@@ -389,6 +392,135 @@ fn wire_settings_callbacks(window: &MainWindow, bridge: &Bridge) {
     let b = bridge.clone();
     window.on_shutdown_requested(move || {
         b.send(UiCommand::Shutdown);
+    });
+
+    wire_update_callbacks(window);
+}
+
+fn wire_update_callbacks(window: &MainWindow) {
+    let pending_update: Arc<Mutex<Option<sigilup::manifest::AvailableUpdate<serde_json::Value>>>> =
+        Arc::new(Mutex::new(None));
+    wire_check_update(window, &pending_update);
+    wire_install_update(window, &pending_update);
+}
+
+fn wire_check_update(
+    window: &MainWindow,
+    pending_update: &Arc<Mutex<Option<sigilup::manifest::AvailableUpdate<serde_json::Value>>>>,
+) {
+    let w = window.as_weak();
+    let pending = Arc::clone(pending_update);
+    window.on_check_update_requested(move || {
+        let Some(win) = w.upgrade() else {
+            return;
+        };
+        if win.get_update_busy() {
+            return;
+        }
+        win.set_update_busy(true);
+        win.set_update_status("正在检查更新清单并校验签名…".into());
+
+        let w_bg = w.clone();
+        let pending_bg = Arc::clone(&pending);
+        std::thread::spawn(move || {
+            let outcome = updater::check_for_installer_update();
+            let _ = slint::invoke_from_event_loop(move || {
+                apply_check_outcome(&w_bg, &pending_bg, outcome);
+            });
+        });
+    });
+}
+
+fn apply_check_outcome(
+    w: &slint::Weak<MainWindow>,
+    pending: &Arc<Mutex<Option<sigilup::manifest::AvailableUpdate<serde_json::Value>>>>,
+    outcome: Result<CheckOutcome, updater::UpdateError>,
+) {
+    let Some(win) = w.upgrade() else {
+        return;
+    };
+    win.set_update_busy(false);
+    match outcome {
+        Ok(CheckOutcome::UpToDate) => {
+            if let Ok(mut slot) = pending.lock() {
+                *slot = None;
+            }
+            win.set_update_available(false);
+            win.set_update_latest_version("".into());
+            win.set_update_status("当前已是最新版本。".into());
+        }
+        Ok(CheckOutcome::UpdateAvailable(avail)) => {
+            let ver = avail.version.to_string();
+            if let Ok(mut slot) = pending.lock() {
+                *slot = Some(*avail);
+            }
+            win.set_update_available(true);
+            win.set_update_latest_version(ver.clone().into());
+            win.set_update_status(format!("发现新版本 v{ver}（已通过混合签名与防回滚校验）。").into());
+        }
+        Err(err) => {
+            win.set_update_status(format!("检查失败：{err}").into());
+        }
+    }
+}
+
+fn wire_install_update(
+    window: &MainWindow,
+    pending_update: &Arc<Mutex<Option<sigilup::manifest::AvailableUpdate<serde_json::Value>>>>,
+) {
+    let w = window.as_weak();
+    let pending = Arc::clone(pending_update);
+    window.on_install_update_requested(move || {
+        let Some(win) = w.upgrade() else {
+            return;
+        };
+        if win.get_update_busy() {
+            return;
+        }
+        let Some(avail) = pending.lock().ok().and_then(|slot| slot.clone()) else {
+            win.set_update_status("请先检查更新。".into());
+            return;
+        };
+
+        win.set_update_busy(true);
+        win.set_update_status("正在下载并校验安装程序…".into());
+
+        let w_bg = w.clone();
+        std::thread::spawn(move || {
+            let mut last_pct: u64 = 0;
+            let result = updater::download_verified_installer(&avail, |downloaded, total| {
+                let Some(total) = total.filter(|&t| t > 0) else {
+                    return;
+                };
+                let pct = downloaded.saturating_mul(100) / total;
+                if pct >= last_pct + 2 || pct == 100 {
+                    last_pct = pct;
+                    let w_prog = w_bg.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = w_prog.upgrade() {
+                            win.set_update_status(format!("正在下载并校验… {pct}%").into());
+                        }
+                    });
+                }
+            })
+            .and_then(|path| updater::launch_installer(&path));
+
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(win) = w_bg.upgrade() else {
+                    return;
+                };
+                win.set_update_busy(false);
+                match result {
+                    Ok(()) => {
+                        win.set_update_status("安装程序已启动，正在退出界面以完成更新…".into());
+                        let _ = slint::quit_event_loop();
+                    }
+                    Err(err) => {
+                        win.set_update_status(format!("更新失败：{err}").into());
+                    }
+                }
+            });
+        });
     });
 }
 

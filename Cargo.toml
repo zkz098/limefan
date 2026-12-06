@@ -45,6 +45,7 @@ interprocess = "2.4"
 tracing = "0.1"
 clap = { version = "4.6", features = ["derive"] }
 proptest = "1.12"
+sigilup = { version = "0.1.5", default-features = false, features = ["blocking"] }
 # UI（Slint）。`default-features = false` + 显式 feature 与 limedl 保持一致：
 # 关掉不需要的后端与渲染器，构建时间与体积都可观。
 slint = { version = "1.19", default-features = false, features = [

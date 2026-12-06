@@ -22,6 +22,7 @@
 pub mod bridge;
 pub mod curve_edit;
 pub mod curve_path;
+pub mod updater;
 pub mod view_model;
 
 /// Slint 编译出来的组件与结构体。
