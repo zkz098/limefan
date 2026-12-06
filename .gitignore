@@ -10,3 +10,6 @@
 # .NET（lhm-sidecar）
 /lhm-sidecar/bin/
 /lhm-sidecar/obj/
+
+# 安装包与发布产物
+/dist/

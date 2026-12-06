@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Override package version (defaults to Cargo.toml workspace version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-x64:
+    name: Windows x64 (Portable + Inno Setup)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $inputVer = "${{ github.event.inputs.version }}"
+          if ($inputVer) {
+            $ver = $inputVer.TrimStart('v')
+          } elseif ("${{ github.ref }}" -like "refs/tags/v*") {
+            $ver = "${{ github.ref_name }}".TrimStart('v')
+          } else {
+            $line = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            $ver = $line.Matches.Groups[1].Value
+          }
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          echo "Resolved release version: $ver"
+
+      - name: Build Rust release binaries
+        run: cargo build --release -p limefan-ui -p limefan-service -p limefan-cli
+
+      - name: Publish lhm-sidecar
+        run: |
+          dotnet publish lhm-sidecar -c Release -r win-x64 `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:TreatWarningsAsErrors=true `
+            -o dist/sidecar
+
+      - name: Assemble staging directory
+        shell: pwsh
+        run: |
+          $staging = "dist/staging"
+          New-Item -ItemType Directory -Force -Path $staging | Out-Null
+          Copy-Item "target/release/limefan-ui.exe" "$staging/"
+          Copy-Item "target/release/limefan-service.exe" "$staging/"
+          Copy-Item "target/release/limefan.exe" "$staging/"
+          Get-ChildItem "dist/sidecar" -Exclude "*.pdb" | Copy-Item -Destination "$staging/" -Recurse
+          Copy-Item "LICENSE" "$staging/"
+          Copy-Item "NOTICE" "$staging/"
+          Get-ChildItem $staging
+
+      - name: Create portable zip
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          Compress-Archive -Path "dist/staging/*" -DestinationPath "dist/limefan-$ver-x64.zip" -Force
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$ver" "/DStagingDir=..\dist\staging" "installer\limefan.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate SHA256SUMS
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.version.outputs.version }}"
+          $files = @(
+            "dist/limefan-$ver-x64.zip",
+            "dist/limefan-setup-$ver.exe"
+          )
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $f
+            "$hash  $name"
+          }
+          $lines | Set-Content -Path "dist/SHA256SUMS" -Encoding utf8NoBOM
+          Get-Content "dist/SHA256SUMS"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: limefan-windows-x64
+          path: |
+            dist/limefan-*-x64.zip
+            dist/limefan-setup-*.exe
+            dist/SHA256SUMS
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/limefan-*-x64.zip
+            dist/limefan-setup-*.exe
+            dist/SHA256SUMS
