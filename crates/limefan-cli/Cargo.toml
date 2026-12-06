@@ -21,6 +21,7 @@ limefan-ctl = { workspace = true }
 limefan-service = { workspace = true }
 limefan-backend-lhm = { workspace = true }
 limefan-backend-pawnio = { workspace = true }
+limefan-backend-hwmon = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }
 

@@ -10,6 +10,8 @@ members = [
     "crates/limefan-ui",
     "crates/limefan-backend-lhm",
     "crates/limefan-backend-pawnio",
+    "crates/limefan-backend-hwmon",
+    "crates/limefan-backend-native",
     "crates/limefan-cli",
 ]
 
@@ -34,6 +36,8 @@ limefan-service = { path = "crates/limefan-service", version = "0.1.0" }
 limefan-ui = { path = "crates/limefan-ui", version = "0.1.0" }
 limefan-backend-lhm = { path = "crates/limefan-backend-lhm", version = "0.1.0" }
 limefan-backend-pawnio = { path = "crates/limefan-backend-pawnio", version = "0.1.0" }
+limefan-backend-hwmon = { path = "crates/limefan-backend-hwmon", version = "0.1.0" }
+limefan-backend-native = { path = "crates/limefan-backend-native", version = "0.1.0" }
 
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"

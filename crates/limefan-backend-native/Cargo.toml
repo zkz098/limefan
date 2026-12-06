@@ -1,0 +1,25 @@
+[package]
+name = "limefan-backend-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "limefan 的原生传感器后端（存储 SMART/Storage API、NVAPI、CPU 温度解码）"
+categories.workspace = true
+keywords.workspace = true
+
+[dependencies]
+limefan-core = { workspace = true }
+limefan-engine = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+libloading = "0.9"
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+] }

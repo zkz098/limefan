@@ -1,0 +1,19 @@
+[package]
+name = "limefan-backend-hwmon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "limefan 的 Linux sysfs hwmon 硬件后端"
+categories.workspace = true
+keywords.workspace = true
+
+[dependencies]
+limefan-core = { workspace = true }
+limefan-engine = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

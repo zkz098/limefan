@@ -342,7 +342,9 @@ pub(crate) enum Backend {
     Lhm,
     /// 纯 Rust 后端：自己通过 PawnIO 读 Super I/O（不需要 .NET）。
     Pawnio,
-    /// 自动选：能打开纯 Rust 后端、而且这颗芯片的表验证过就用它，否则用 LHM。
+    /// Linux sysfs hwmon 后端。
+    Hwmon,
+    /// 自动选：Linux 上用 hwmon；Windows 上能打开纯 Rust 后端、而且这颗芯片的表验证过就用它，否则用 LHM。
     Auto,
 }
 

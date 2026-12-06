@@ -2786,6 +2786,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "limefan-backend-hwmon"
+version = "0.1.0"
+dependencies = [
+ "limefan-core",
+ "limefan-engine",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "limefan-backend-lhm"
 version = "0.1.0"
 dependencies = [
@@ -2795,6 +2805,17 @@ dependencies = [
  "limefan-ipc",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "limefan-backend-native"
+version = "0.1.0"
+dependencies = [
+ "libloading 0.9.1",
+ "limefan-core",
+ "limefan-engine",
+ "thiserror 2.0.21",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2816,6 +2837,7 @@ name = "limefan-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "limefan-backend-hwmon",
  "limefan-backend-lhm",
  "limefan-backend-pawnio",
  "limefan-config",
@@ -2893,7 +2915,9 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "libc",
+ "limefan-backend-hwmon",
  "limefan-backend-lhm",
+ "limefan-backend-native",
  "limefan-backend-pawnio",
  "limefan-config",
  "limefan-core",

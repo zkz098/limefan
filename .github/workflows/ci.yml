@@ -45,6 +45,8 @@ jobs:
           cargo test -p limefan-ui
           cargo test -p limefan-backend-lhm
           cargo test -p limefan-backend-pawnio
+          cargo test -p limefan-backend-hwmon
+          cargo test -p limefan-backend-native
           cargo test -p limefan-cli
 
   # 目标是 Windows：每个 PR 都要确认 Windows 目标能编译。

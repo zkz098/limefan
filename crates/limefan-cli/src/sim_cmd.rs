@@ -40,6 +40,23 @@ pub(crate) fn sim(
             }
             run_sim_hardware(hardware, resolved.config, apply, ticks, format, &inputs)
         }
+        Backend::Hwmon => {
+            warn_ignored_script(script_path);
+            let inputs = curve_inputs(&resolved.config);
+            if apply && let Some(client) = engine {
+                eprintln!("⚠ --apply：引擎已经在运行，将通过它执行（不会再起一个）。");
+                return drive_through_engine(client, &resolved.config, ticks, format, &inputs);
+            }
+            if apply && !ctl.direct {
+                let _lock = ctl.take_engine_lock()?;
+            }
+            let mut hardware = limefan_backend_hwmon::HwmonHardware::new();
+            hardware.open()?;
+            for warning in hardware.warnings() {
+                eprintln!("  · {warning}");
+            }
+            run_sim_hardware(hardware, resolved.config, apply, ticks, format, &inputs)
+        }
         Backend::Lhm => {
             warn_ignored_script(script_path);
             let inputs = curve_inputs(&resolved.config);
@@ -62,6 +79,10 @@ pub(crate) fn sim(
 fn resolve_sim_backend(backend: Backend) -> Backend {
     match backend {
         Backend::Auto => {
+            if cfg!(target_os = "linux") {
+                eprintln!("（--backend auto：Linux 平台选择 hwmon 后端）");
+                return Backend::Hwmon;
+            }
             let decision = limefan_backend_pawnio::hardware::decide_backend();
             eprintln!("（--backend auto：{}）", decision.reason);
             if decision.choice == limefan_backend_pawnio::hardware::BackendChoice::Pawnio {

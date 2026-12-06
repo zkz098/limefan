@@ -111,7 +111,9 @@ enum Backend {
     Fake,
     /// 纯 Rust 后端：自己通过 PawnIO 读 Super I/O（不需要 .NET）。
     Pawnio,
-    /// 自动选：能打开纯 Rust 后端、而且这颗芯片的表验证过就用它，否则用 LHM。
+    /// Linux sysfs hwmon 后端。
+    Hwmon,
+    /// 自动选：Linux 上用 hwmon；Windows 上能打开纯 Rust 后端且表已验证就用它，否则用 LHM。
     Auto,
 }
 
@@ -202,46 +204,7 @@ fn run(cli: Cli) -> AnyResult {
     // ---- 3) 后端 + 引擎 + 监督者 ----
     // `auto` 先解析成具体后端，并把理由写进日志（用户应当知道"为什么它选了 LHM"）
     let backend = resolve_backend(cli.backend, &logger);
-
-    let (hardware, supervisor): (Box<dyn Hardware>, Option<Supervisor>) = match backend {
-        Backend::Fake => {
-            logger.info("使用模拟硬件（--backend fake）");
-            (Box::new(MockHardware::for_config(&config)), None)
-        }
-        Backend::Pawnio => {
-            let mut hardware = limefan_backend_pawnio::PawnioHardware::new();
-            hardware.open()?;
-            for warning in hardware.warnings() {
-                logger.warn(format!("纯 Rust 后端：{warning}"));
-            }
-            logger.info(format!("使用纯 Rust 后端：{}", hardware.chip().unwrap_or("（未知芯片）")));
-            (Box::new(hardware), None)
-        }
-        Backend::Auto => unreachable!("上面已经解析成具体后端"),
-        Backend::Lhm => {
-            let executable = discover_executable().ok_or_else(missing_executable_hint)?;
-            let (process, hardware) = if cli.no_spawn_sidecar {
-                // 只连接已经在跑的那个：连不上就报错，而不是偷偷再起一个。
-                (None, limefan_backend_lhm::connect_existing(&sidecar_pipe, Duration::from_secs(5))?)
-            } else {
-                // "先连再看"：调试时经常已经手起了 sidecar，这时再拉一个会得到两个
-                // 进程抢同一个管道名。`start_if_needed` 帮我们处理这件事。
-                let (process, hardware) =
-                    SidecarProcess::start_if_needed(&executable, &sidecar_pipe, Duration::from_secs(10))?;
-                (process, hardware)
-            };
-            if let Some(process) = &process {
-                logger.info(format!("sidecar 已就绪（pid {}）", process.pid()));
-            } else {
-                logger.info("已连接到一个已经在跑的 sidecar（不是我们拉起的，退出时也不会关掉它）");
-            }
-            let supervisor = process.map(|process| {
-                Supervisor::start(sidecar_spawner(executable, sidecar_pipe.clone(), logger.clone()))
-                    .with_initial_child(Box::new(SidecarChild(process)))
-            });
-            (Box::new(hardware), supervisor)
-        }
-    };
+    let (hardware, supervisor) = open_backend(backend, &cli, &config, &sidecar_pipe, &logger)?;
 
     // 只读模式：包一层 DryRunHardware。所有后端都必须先在这个模式下跑通。
     let hardware: Box<dyn Hardware> = if cli.read_only {
@@ -305,6 +268,7 @@ fn spawn_watchdog(cli: &Cli, logger: &Logger) -> Option<std::process::Child> {
         Backend::Lhm => "lhm",
         Backend::Fake => "fake",
         Backend::Pawnio => "pawnio",
+        Backend::Hwmon => "hwmon",
         Backend::Auto => "auto",
     });
     if cli.sidecar_pipe != DEFAULT_LHM_PIPE {
@@ -383,6 +347,11 @@ fn restore_everything(cli: &Cli, config: &LimefanConfig, logger: &Logger) -> Res
             hardware.open().map_err(|error| error.to_string())?;
             Box::new(hardware)
         }
+        Backend::Hwmon => {
+            let mut hardware = limefan_backend_hwmon::HwmonHardware::new();
+            hardware.open().map_err(|error| error.to_string())?;
+            Box::new(hardware)
+        }
         Backend::Lhm => {
             let executable = discover_executable().ok_or_else(missing_executable_hint)?;
             let pipe = PipeName::new(&cli.sidecar_pipe).map_err(|error| error.to_string())?;
@@ -410,10 +379,75 @@ fn restore_everything(cli: &Cli, config: &LimefanConfig, logger: &Logger) -> Res
     if failures.is_empty() { Ok(()) } else { Err(failures.join("；")) }
 }
 
+type OpenedBackend = (Box<dyn Hardware>, Option<Supervisor>);
+
 /// 把 `--backend` 解析成具体后端（`auto` 走决策）。
+fn open_backend(
+    backend: Backend,
+    cli: &Cli,
+    config: &LimefanConfig,
+    sidecar_pipe: &PipeName,
+    logger: &Logger,
+) -> Result<OpenedBackend, Box<dyn std::error::Error>> {
+    match backend {
+        Backend::Fake => {
+            logger.info("使用模拟硬件（--backend fake）");
+            Ok((Box::new(MockHardware::for_config(config)), None))
+        }
+        Backend::Pawnio => {
+            let mut pawnio = limefan_backend_pawnio::PawnioHardware::new();
+            pawnio.open()?;
+            for warning in pawnio.warnings() {
+                logger.warn(format!("纯 Rust 后端：{warning}"));
+            }
+            logger.info(format!("使用纯 Rust 后端：{}", pawnio.chip().unwrap_or("（未知芯片）")));
+            let mut native = limefan_backend_native::NativeSensorsHardware::new();
+            let mut backends: Vec<Box<dyn Hardware>> = vec![Box::new(pawnio)];
+            if native.open().is_ok() && !native.sensors().is_empty() {
+                logger.info(format!("已挂载原生传感器：{} 个", native.sensors().len()));
+                backends.push(Box::new(native));
+            }
+            let composite = limefan_engine::CompositeHardware::new("PawnIO + Native", backends);
+            Ok((Box::new(composite), None))
+        }
+        Backend::Hwmon => {
+            let mut hardware = limefan_backend_hwmon::HwmonHardware::new();
+            hardware.open()?;
+            for warning in hardware.warnings() {
+                logger.warn(format!("hwmon 后端：{warning}"));
+            }
+            logger.info(format!("使用 Linux hwmon 后端（{} 个控制点）", hardware.controls().len()));
+            Ok((Box::new(hardware), None))
+        }
+        Backend::Auto => unreachable!("上面已经解析成具体后端"),
+        Backend::Lhm => {
+            let executable = discover_executable().ok_or_else(missing_executable_hint)?;
+            let (process, hardware) = if cli.no_spawn_sidecar {
+                (None, limefan_backend_lhm::connect_existing(sidecar_pipe, Duration::from_secs(5))?)
+            } else {
+                SidecarProcess::start_if_needed(executable.as_path(), sidecar_pipe, Duration::from_secs(10))?
+            };
+            if let Some(process) = &process {
+                logger.info(format!("sidecar 已就绪（pid {}）", process.pid()));
+            } else {
+                logger.info("已连接到一个已经在跑的 sidecar（不是我们拉起的，退出时也不会关掉它）");
+            }
+            let supervisor = process.map(|process| {
+                Supervisor::start(sidecar_spawner(executable, sidecar_pipe.clone(), logger.clone()))
+                    .with_initial_child(Box::new(SidecarChild(process)))
+            });
+            Ok((Box::new(hardware), supervisor))
+        }
+    }
+}
+
 fn resolve_backend(backend: Backend, logger: &Logger) -> Backend {
     match backend {
         Backend::Auto => {
+            if cfg!(target_os = "linux") {
+                logger.info("--backend auto：Linux 平台选择 hwmon 后端");
+                return Backend::Hwmon;
+            }
             let decision = limefan_backend_pawnio::hardware::decide_backend();
             logger.info(format!("--backend auto：{}（{}）", decision.choice.label(), decision.reason));
             match decision.choice {

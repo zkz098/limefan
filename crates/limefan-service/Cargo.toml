@@ -22,6 +22,8 @@ limefan-ipc = { workspace = true }
 limefan-ctl = { workspace = true }
 limefan-backend-lhm = { workspace = true }
 limefan-backend-pawnio = { workspace = true }
+limefan-backend-hwmon = { workspace = true }
+limefan-backend-native = { workspace = true }
 thiserror = { workspace = true }
 serde_json = { workspace = true }
 clap = { workspace = true }

@@ -234,6 +234,16 @@ pub(crate) fn open_calibration_hardware(
             hardware.open()?;
             Ok((None, Box::new(hardware)))
         }
+        Backend::Hwmon => {
+            let mut hardware = limefan_backend_hwmon::HwmonHardware::new();
+            hardware.open()?;
+            Ok((None, Box::new(hardware)))
+        }
+        Backend::Auto if cfg!(target_os = "linux") => {
+            let mut hardware = limefan_backend_hwmon::HwmonHardware::new();
+            hardware.open()?;
+            Ok((None, Box::new(hardware)))
+        }
         Backend::Auto => match limefan_backend_pawnio::hardware::decide_backend() {
             decision if decision.choice == limefan_backend_pawnio::hardware::BackendChoice::Pawnio => {
                 eprintln!("（--backend auto：{}）", decision.reason);
