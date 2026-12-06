@@ -3,21 +3,29 @@
 
 import { Theme, ColorModePref } from "theme.slint";
 import { CurvePoint } from "types.slint";
-import { ControlRow, SensorRow, CurveRow, Notice, ProfileRow, CalibrationBanner } from "types.slint";
-import { RiIcon, PrimaryButton, IconButton, NavItem, Badge, Card, StatPill } from "components.slint";
+import {
+    AutoRuleRow, CalibrationBanner, ControlRow, CurveRow, CustomSensorRow, Notice, ProfileRow, SensorRow,
+} from "types.slint";
+import { RiIcon, PrimaryButton, SecondaryButton, DangerButton, IconButton, NavItem, Badge, Card, StatPill } from "components.slint";
 import { ControlsPage } from "pages/controls_page.slint";
 import { CurvesPage } from "pages/curves_page.slint";
 import { SensorsPage } from "pages/sensors_page.slint";
 import { SettingsPage } from "pages/settings_page.slint";
 import { NewCurveDialog } from "dialogs/new_curve_dialog.slint";
+import { CustomSensorDialog } from "dialogs/custom_sensor_dialog.slint";
 
-export { Theme, ColorModePref, CurvePoint, ControlRow, SensorRow, CurveRow, Notice, ProfileRow, CalibrationBanner }
+export {
+    Theme, ColorModePref, CurvePoint, ControlRow, SensorRow, CustomSensorRow, CurveRow, Notice, ProfileRow,
+    AutoRuleRow, CalibrationBanner,
+}
 
 /// 系统托盘图标与右键菜单。
 export component TrayIcon inherits SystemTrayIcon {
     in property <string> status_tooltip: @tr("limefan · 风扇控制");
+    in property <bool> emergency_mode: false;
     callback show_requested();
     callback restore_all_requested();
+    callback emergency_toggled(bool);
     callback quit_requested();
 
     icon: @image-url("assets/icons/windy-fill.svg");
@@ -27,6 +35,10 @@ export component TrayIcon inherits SystemTrayIcon {
         MenuItem {
             title: @tr("显示主窗口");
             activated => { root.show_requested(); }
+        }
+        MenuItem {
+            title: root.emergency_mode ? @tr("退出应急全速 (100%)") : @tr("开启应急全速 (100%)");
+            activated => { root.emergency_toggled(!root.emergency_mode); }
         }
         MenuItem {
             title: @tr("全部交还固件");
@@ -60,10 +72,13 @@ export component MainWindow inherits Window {
     // ---- 数据模型 ----
     in-out property <[ControlRow]> controls;
     in-out property <[SensorRow]> sensors;
+    in-out property <[CustomSensorRow]> custom_sensors;
     in-out property <[CurveRow]> curves;
     in-out property <[Notice]> notices;
     in-out property <[ProfileRow]> profiles;
+    in-out property <[AutoRuleRow]> auto_rules;
     in-out property <CurveRow> active_curve;
+    in-out property <bool> emergency_mode: false;
 
     // ---- 曲线编辑器状态 ----
     in-out property <string> curve_name: "";
@@ -84,6 +99,7 @@ export component MainWindow inherits Window {
     in-out property <string> language: "zh-CN";
     in-out property <string> sensor_search: "";
     in-out property <bool> show_new_curve_dialog: false;
+    in-out property <bool> show_custom_sensor_dialog: false;
 
     // ---- 安装版自更新状态 ----
     in-out property <string> app_version: "";
@@ -114,12 +130,18 @@ export component MainWindow inherits Window {
     callback editor_resized(length, length);
 
     callback sensor_search_changed(string);
+    callback custom_sensor_created(string, string, string, string);
+    callback custom_sensor_deleted(string);
+    callback emergency_toggled(bool);
 
     callback calibration_requested(string, bool);
     callback calibration_cancelled();
 
     callback profile_loaded(string);
     callback profile_saved(string);
+    callback rule_created(string, string, string, string);
+    callback rule_toggled(string, bool);
+    callback rule_deleted(string);
 
     callback theme_changed(int);
     callback language_changed(string);
@@ -344,6 +366,18 @@ export component MainWindow inherits Window {
                         show_dot: true;
                     }
 
+                    if root.connected && root.emergency_mode : DangerButton {
+                        text: @tr("应急 100% 运行中");
+                        icon: @image-url("assets/icons/error-warning-line.svg");
+                        clicked => { root.emergency_toggled(false); }
+                    }
+
+                    if root.connected && !root.emergency_mode : SecondaryButton {
+                        text: @tr("应急全速");
+                        icon: @image-url("assets/icons/rocket-line.svg");
+                        clicked => { root.emergency_toggled(true); }
+                    }
+
                     IconButton {
                         icon: @image-url("assets/icons/refresh-line.svg");
                         clicked => { root.refresh(); }
@@ -418,7 +452,10 @@ export component MainWindow inherits Window {
                     height: 100%;
                     connected: root.connected;
                     sensors: root.sensors;
+                    custom_sensors: root.custom_sensors;
                     search_text <=> root.sensor_search;
+                    add_custom_sensor_requested => { root.show_custom_sensor_dialog = true; }
+                    delete_custom_sensor_requested(name) => { root.custom_sensor_deleted(name); }
                 }
 
                 if root.page == 3 : SettingsPage {
@@ -430,6 +467,7 @@ export component MainWindow inherits Window {
                     ticks: root.ticks;
                     current_profile: root.profile;
                     profiles: root.profiles;
+                    auto_rules: root.auto_rules;
                     minimize_to_tray <=> root.minimize_to_tray;
                     language: root.language;
                     app_version: root.app_version;
@@ -445,6 +483,9 @@ export component MainWindow inherits Window {
                     }
                     profile_loaded(n) => { root.profile_loaded(n); }
                     profile_saved(n) => { root.profile_saved(n); }
+                    rule_created(n, p, k, a) => { root.rule_created(n, p, k, a); }
+                    rule_toggled(n, en) => { root.rule_toggled(n, en); }
+                    rule_deleted(n) => { root.rule_deleted(n); }
                     restore_all => { root.restore_all(); }
                     connect_requested => { root.connect_requested(); }
                     shutdown_requested => { root.shutdown_requested(); }
@@ -462,6 +503,15 @@ export component MainWindow inherits Window {
         open <=> root.show_new_curve_dialog;
         sensors: root.sensors;
         created(name, kind, source) => { root.curve_created(name, kind, source); }
+    }
+
+    // ---- 模态：新建自定义传感器对话框 ----
+    CustomSensorDialog {
+        width: 100%;
+        height: 100%;
+        open <=> root.show_custom_sensor_dialog;
+        sensors: root.sensors;
+        created(name, kind, source, param) => { root.custom_sensor_created(name, kind, source, param); }
     }
 
     // 监听传感器搜索框变化并通知 Rust 侧过滤

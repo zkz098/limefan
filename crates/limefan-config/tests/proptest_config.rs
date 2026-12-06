@@ -78,6 +78,7 @@ proptest! {
             controls,
             custom_sensors: Vec::new(),
             sensor_overrides,
+            safety: limefan_config::SafetyConfig::default(),
         };
 
         let toml_text = to_toml_string(&config).expect("serialize generated config");

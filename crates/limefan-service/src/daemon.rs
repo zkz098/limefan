@@ -35,6 +35,7 @@ use limefan_engine::Engine;
 use limefan_ipc::PipeName;
 
 use crate::log::Logger;
+use crate::rules_watcher::RulesWatcher;
 use crate::supervisor::{Supervisor, SupervisorEvent, SupervisorState};
 
 /// 控制环的周期。与 M1.5 的 CLI 一致：1 Hz。
@@ -129,10 +130,13 @@ impl Service {
     pub fn start(&mut self, store: ProfileStore) -> std::io::Result<()> {
         let handler = EngineHandler::shared(
             Arc::clone(&self.engine),
-            store,
+            store.clone(),
             Arc::clone(&self.notes),
             Arc::clone(&self.shutdown),
         );
+        let active_rule = Arc::clone(handler.active_rule_slot());
+        let auto_paused = Arc::clone(handler.auto_rules_paused());
+        let rules_watcher = RulesWatcher::new(store, active_rule, auto_paused);
         let server = CtlServer::new(self.options.pipe.clone(), Box::new(handler));
         let handle = server.spawn()?;
         self.logger.info(format!("控制面已就绪：{}", handle.pipe().as_str()));
@@ -159,6 +163,7 @@ impl Service {
                 logger,
                 options,
                 supervisor,
+                rules_watcher,
             });
         })?;
         self.control = Some(control);
@@ -261,12 +266,23 @@ struct ControlContext {
     logger: Logger,
     options: ServiceOptions,
     supervisor: Option<Arc<Mutex<Supervisor>>>,
+    rules_watcher: RulesWatcher,
 }
 
 /// 控制环主体。
 fn control_loop(context: ControlContext) {
-    let ControlContext { engine, shutdown, ticks, panics, degraded, notes, logger, options, supervisor } =
-        context;
+    let ControlContext {
+        engine,
+        shutdown,
+        ticks,
+        panics,
+        degraded,
+        notes,
+        logger,
+        options,
+        supervisor,
+        mut rules_watcher,
+    } = context;
 
     let mut last_summary = Instant::now();
     let mut last_tick = Instant::now();
@@ -291,6 +307,8 @@ fn control_loop(context: ControlContext) {
             let event = supervisor.poll(Instant::now());
             handle_supervisor_event(&event, &engine, &logger, &notes, &degraded, &mut supervisor);
         }
+
+        rules_watcher.poll(&engine, &logger);
 
         if last_summary.elapsed() >= Duration::from_secs(60) {
             last_summary = Instant::now();

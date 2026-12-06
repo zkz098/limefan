@@ -85,6 +85,35 @@ pub struct SensorOverride {
     pub hidden: bool,
 }
 
+/// 安全保护与异常告警阈值。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SafetyConfig {
+    /// 温度告警阈值（°C）；任意传感器达到或超过该值时产生告警。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_alarm_c: Option<f32>,
+    /// 应急满速触发温度（°C）；任意传感器达到或超过该值时自动进入 100% 满速。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emergency_temp_c: Option<f32>,
+    /// 风扇停转检测连续 tick 数（指令 > 起步占空比但读到 0 RPM）。`0` 表示禁用。
+    #[serde(default = "default_stall_ticks")]
+    pub stall_ticks: u32,
+}
+
+const fn default_stall_ticks() -> u32 {
+    10
+}
+
+impl Default for SafetyConfig {
+    fn default() -> Self {
+        Self { temp_alarm_c: None, emergency_temp_c: None, stall_ticks: default_stall_ticks() }
+    }
+}
+
+fn is_default_safety(safety: &SafetyConfig) -> bool {
+    *safety == SafetyConfig::default()
+}
+
 /// 一个完整配置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +128,8 @@ pub struct LimefanConfig {
     pub custom_sensors: Vec<CustomSensorEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sensor_overrides: Vec<SensorOverride>,
+    #[serde(default, skip_serializing_if = "is_default_safety")]
+    pub safety: SafetyConfig,
 }
 
 impl Default for LimefanConfig {
@@ -109,6 +140,7 @@ impl Default for LimefanConfig {
             controls: Vec::new(),
             custom_sensors: Vec::new(),
             sensor_overrides: Vec::new(),
+            safety: SafetyConfig::default(),
         }
     }
 }

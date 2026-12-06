@@ -12,19 +12,30 @@ pub(crate) struct AdoptResult {
     pub(crate) config: LimefanConfig,
     pub(crate) cpu_source: Option<String>,
     pub(crate) board_source: Option<String>,
+    pub(crate) pump_controls: Vec<String>,
+    pub(crate) unconnected_controls: Vec<String>,
 }
 
-pub(crate) fn adopt_config(hardware: &LhmHardware, include_gpu: bool) -> AdoptResult {
+pub(crate) fn adopt_config(hardware: &mut dyn Hardware, include_gpu: bool) -> AdoptResult {
     let sensors = hardware.sensors();
     let controls = hardware.controls();
+    let snapshot = hardware.refresh().ok();
+    adopt_config_from_parts(&sensors, &controls, snapshot.as_ref(), include_gpu)
+}
 
+pub(crate) fn adopt_config_from_parts(
+    sensors: &[limefan_engine::SensorInfo],
+    controls: &[limefan_engine::ControlInfo],
+    snapshot: Option<&limefan_engine::HwSnapshot>,
+    include_gpu: bool,
+) -> AdoptResult {
     let mut curves = Vec::new();
     let mut referenced = Vec::new();
 
-    let cpu_pick = pick_temperature(&sensors, TemperatureRole::Cpu).map(|sensor| sensor.id.clone());
-    let board_pick = pick_temperature(&sensors, TemperatureRole::Board).map(|sensor| sensor.id.clone());
+    let cpu_pick = pick_temperature(sensors, TemperatureRole::Cpu).map(|sensor| sensor.id.clone());
+    let board_pick = pick_temperature(sensors, TemperatureRole::Board).map(|sensor| sensor.id.clone());
 
-    if let Some(cpu) = pick_temperature(&sensors, TemperatureRole::Cpu) {
+    if let Some(cpu) = pick_temperature(sensors, TemperatureRole::Cpu) {
         curves.push(limefan_config::CurveEntry {
             name: "CPU".into(),
             mode: limefan_core::CommandMode::Percent,
@@ -41,7 +52,7 @@ pub(crate) fn adopt_config(hardware: &LhmHardware, include_gpu: bool) -> AdoptRe
         });
         referenced.push("CPU".to_string());
     }
-    if let Some(board) = pick_temperature(&sensors, TemperatureRole::Board) {
+    if let Some(board) = pick_temperature(sensors, TemperatureRole::Board) {
         curves.push(limefan_config::CurveEntry {
             name: "Board".into(),
             mode: limefan_core::CommandMode::Percent,
@@ -73,6 +84,10 @@ pub(crate) fn adopt_config(hardware: &LhmHardware, include_gpu: bool) -> AdoptRe
         }
     };
 
+    let mut pump_controls = Vec::new();
+    let mut unconnected_controls = Vec::new();
+    let mut pump_curve_added = false;
+
     // 默认**不启用 GPU 控制点**：显卡风扇的控制通路（NVAPI/ADLX）与主板完全不同，
     // 有各自的最小占空比、0-RPM 交还逻辑，而且我们还没在真机上验证过。
     // 第一次上机应当只碰主板风扇；想带上 GPU 用 `--include-gpu`。
@@ -80,11 +95,48 @@ pub(crate) fn adopt_config(hardware: &LhmHardware, include_gpu: bool) -> AdoptRe
         .iter()
         .map(|control| {
             let gpu = is_gpu_control(&control.id);
+            let current_rpm = snapshot.and_then(|snap| {
+                control.paired_rpm.as_ref().and_then(|rpm_id| snap.rpms.get(rpm_id).copied().flatten())
+            });
+            let role = if gpu {
+                None
+            } else {
+                limefan_core::infer_role_from_name_and_rpm(&control.name, current_rpm)
+            };
+            let is_unconnected = role == Some(limefan_core::ChannelRole::Unconnected);
+            let is_pump = role == Some(limefan_core::ChannelRole::Pump);
+            if is_unconnected {
+                unconnected_controls.push(control.id.clone());
+            } else if is_pump {
+                pump_controls.push(control.id.clone());
+                if !pump_curve_added {
+                    pump_curve_added = true;
+                    let pump_config = if let Some(cpu_id) = &cpu_pick {
+                        limefan_core::CurveConfig::Graph(limefan_core::GraphConfig {
+                            points: vec![
+                                limefan_core::CurvePoint::new(40.0, 60.0),
+                                limefan_core::CurvePoint::new(65.0, 80.0),
+                                limefan_core::CurvePoint::new(80.0, 100.0),
+                            ],
+                            temperature_source: cpu_id.clone(),
+                            hysteresis: limefan_core::HysteresisConfig::default(),
+                        })
+                    } else {
+                        limefan_core::CurveConfig::Flat(limefan_core::FlatConfig { percent: 75.0 })
+                    };
+                    curves.push(limefan_config::CurveEntry {
+                        name: "Pump".into(),
+                        mode: limefan_core::CommandMode::Percent,
+                        config: pump_config,
+                    });
+                }
+            }
+            let assigned_curve = if is_pump { Some("Pump".to_string()) } else { default_curve.clone() };
             limefan_core::ControlConfig {
                 id: control.id.clone(),
                 name: control.name.clone(),
-                enabled: default_curve.is_some() && (include_gpu || !gpu),
-                curve: default_curve.clone(),
+                enabled: assigned_curve.is_some() && !is_unconnected && (include_gpu || !gpu),
+                curve: assigned_curve,
                 paired_rpm: control.paired_rpm.clone(),
                 ..Default::default()
             }
@@ -95,6 +147,8 @@ pub(crate) fn adopt_config(hardware: &LhmHardware, include_gpu: bool) -> AdoptRe
         config: LimefanConfig { curves, controls: configs, ..Default::default() },
         cpu_source: cpu_pick,
         board_source: board_pick,
+        pump_controls,
+        unconnected_controls,
     }
 }
 

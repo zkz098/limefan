@@ -156,6 +156,26 @@ impl CtlClient {
         Ok(())
     }
 
+    pub fn set_emergency_mode(&mut self, active: bool) -> Result<(), IpcError> {
+        self.call(CtlRequest::SetEmergencyMode { active })?;
+        Ok(())
+    }
+
+    pub fn rules(&mut self) -> Result<Vec<limefan_config::AutoProfileRule>, IpcError> {
+        let response = self.call(CtlRequest::Rules)?;
+        Ok(response.rules.unwrap_or_default())
+    }
+
+    pub fn save_rules(&mut self, rules: Vec<limefan_config::AutoProfileRule>) -> Result<(), IpcError> {
+        self.call(CtlRequest::SaveRules { rules })?;
+        Ok(())
+    }
+
+    pub fn set_auto_rules_paused(&mut self, paused: bool) -> Result<(), IpcError> {
+        self.call(CtlRequest::SetAutoRulesPaused { paused })?;
+        Ok(())
+    }
+
     pub fn shutdown(&mut self) -> Result<(), IpcError> {
         self.call(CtlRequest::Shutdown)?;
         Ok(())

@@ -24,6 +24,7 @@ use limefan_config::{HardwareInventory, LimefanConfig, index_by_name, topologica
 use crate::calibration_job::{CalibrationResult, CalibrationState};
 pub use crate::error::EngineError;
 use crate::hardware::{ControlInfo, Hardware, SensorInfo};
+use crate::safety::{ControlCheck, EngineAlert, SafetyTracker};
 
 /// 后端连续失败多少次就放弃它（并把控制权交还固件）。
 pub const MAX_REFRESH_FAILURES: u32 = 5;
@@ -68,6 +69,12 @@ pub struct Snapshot {
     pub calibration: Option<CalibrationProgress>,
     /// 本 tick 遇到的问题（人类可读）。
     pub errors: Vec<String>,
+    /// 是否处于应急 100% 满速模式。
+    #[serde(default)]
+    pub emergency_mode: bool,
+    /// 当前活跃的异常告警。
+    #[serde(default)]
+    pub alerts: Vec<EngineAlert>,
 }
 
 /// 引擎：拥有硬件句柄、曲线、控制点与自定义传感器。
@@ -86,6 +93,7 @@ pub struct Engine {
     control_info: Vec<ControlInfo>,
     snapshot: Snapshot,
     calibration: CalibrationState,
+    safety: SafetyTracker,
     refresh_failures: u32,
     degraded: bool,
     shutdown: bool,
@@ -195,6 +203,7 @@ impl Engine {
             control_info,
             snapshot: Snapshot::default(),
             calibration: CalibrationState::default(),
+            safety: SafetyTracker::default(),
             refresh_failures: 0,
             degraded: false,
             shutdown: false,
@@ -295,6 +304,16 @@ impl Engine {
         &self.snapshot
     }
 
+    /// 开关手动应急满速模式（开启后所有已启用风扇强制 100%）。
+    pub fn set_emergency_mode(&mut self, active: bool) {
+        self.safety.set_manual_emergency(active);
+    }
+
+    #[must_use]
+    pub const fn emergency_mode(&self) -> bool {
+        self.safety.is_emergency()
+    }
+
     /// 后端是否已经因为连续失败而被降级。
     #[must_use]
     pub const fn is_degraded(&self) -> bool {
@@ -353,23 +372,11 @@ impl Engine {
         }
 
         // 2) 曲线（拓扑序，保证 mix 能看到它引用的曲线本 tick 的值）
-        let mut curve_values: BTreeMap<String, f32> = BTreeMap::new();
-        for &index in &self.curve_order {
-            let (name, mode) = (self.curves[index].name().to_string(), self.curves[index].mode());
-            let input = CurveInput {
-                temps: &temps,
-                rpms: &hardware_snapshot.rpms,
-                control_percent: &hardware_snapshot.controls,
-                control_paired_rpm: &self.control_paired_rpm,
-                curve_values: &curve_values,
-            };
-            if let Some(value) = self.curves[index].update(&input) {
-                let _ = mode;
-                curve_values.insert(name, value);
-            }
-        }
+        let curve_values = self.evaluate_curves(&temps, &hardware_snapshot);
 
-        // 2.5) 校准任务
+        // 2.5) 校准任务 & 应急满速判断
+        self.safety.update_auto_emergency(&self.config.safety, &temps);
+        let emergency = self.safety.is_emergency();
         //
         // 放在控制循环**之前**：这样本 tick 的快照里，"校准中的控制点指令"
         // 与"校准进度"出自同一次 step，两者不会差一拍（差一拍时调用方按
@@ -443,39 +450,33 @@ impl Engine {
             let rpm =
                 paired_rpm.as_ref().and_then(|rpm_id| hardware_snapshot.rpms.get(rpm_id)).copied().flatten();
 
-            let step = control.step(ControlInput { curve: sample, hardware_percent, paired_rpm: rpm });
-            match step {
-                Step::Idle => {}
-                Step::RestoreDefault => {
-                    if let Err(error) = self.hardware.restore_default(&id) {
-                        errors.push(format!("{id}: 交还固件失败：{error}"));
-                    }
-                }
-                Step::Set { percent, force } => {
-                    if let Err(error) = self.hardware.set_percent(&id, percent, force) {
-                        errors.push(format!("{id}: 写入 {percent:.1}% 失败：{error}"));
-                    }
-                }
-            }
+            let step = if emergency && enabled {
+                Step::Set { percent: 100.0, force: true }
+            } else {
+                control.step(ControlInput { curve: sample, hardware_percent, paired_rpm: rpm })
+            };
+            apply_control_step(self.hardware.as_mut(), &id, step, &mut errors);
+            let command_out = if emergency && enabled { Some(100.0) } else { control.last_command() };
 
             control_snapshots.push(ControlSnapshot {
                 id,
                 name,
                 enabled,
                 manual,
-                command: control.last_command(),
+                command: command_out,
                 hardware_percent,
                 rpm,
                 paired_rpm,
                 curve: curve_name,
                 external_override: control.external_override(),
                 in_avoid: control.in_avoid(),
-                activated: control.is_activated(),
+                activated: control.is_activated() || (emergency && enabled),
                 calibration_valid,
             });
         }
 
-        // 4) 发布快照
+        // 4) 异常告警检测与发布快照
+        let alerts = self.evaluate_alerts(&temps, &control_snapshots, calibrating.as_deref());
         let curves_snapshot =
             self.curves.iter().map(|curve| (curve.name().to_string(), curve.last())).collect();
 
@@ -487,8 +488,54 @@ impl Engine {
             controls: control_snapshots,
             calibration: self.calibration.status(),
             errors,
+            emergency_mode: emergency,
+            alerts,
         };
         &self.snapshot
+    }
+
+    fn evaluate_curves(
+        &mut self,
+        temps: &BTreeMap<SensorId, Option<f32>>,
+        hardware_snapshot: &crate::hardware::HwSnapshot,
+    ) -> BTreeMap<String, f32> {
+        let mut curve_values: BTreeMap<String, f32> = BTreeMap::new();
+        for &index in &self.curve_order {
+            let name = self.curves[index].name().to_string();
+            let input = CurveInput {
+                temps,
+                rpms: &hardware_snapshot.rpms,
+                control_percent: &hardware_snapshot.controls,
+                control_paired_rpm: &self.control_paired_rpm,
+                curve_values: &curve_values,
+            };
+            if let Some(value) = self.curves[index].update(&input) {
+                curve_values.insert(name, value);
+            }
+        }
+        curve_values
+    }
+
+    fn evaluate_alerts(
+        &mut self,
+        temps: &BTreeMap<SensorId, Option<f32>>,
+        control_snapshots: &[ControlSnapshot],
+        calibrating: Option<&str>,
+    ) -> Vec<EngineAlert> {
+        let control_checks: Vec<ControlCheck> = control_snapshots
+            .iter()
+            .zip(self.controls.iter())
+            .map(|(snap, runtime)| ControlCheck {
+                id: snap.id.clone(),
+                name: snap.name.clone(),
+                enabled: snap.enabled,
+                command: snap.command,
+                rpm: snap.rpm,
+                start_percent: runtime.config().start_percent,
+                calibrating: calibrating == Some(snap.id.as_str()),
+            })
+            .collect();
+        self.safety.collect_alerts(&self.config.safety, temps, &control_checks)
     }
 
     // ------------------------------------------------------------ 校准
@@ -697,4 +744,20 @@ impl Drop for Engine {
 #[must_use]
 pub fn rpm_is_readable(value: f32) -> bool {
     is_valid_reading(value)
+}
+
+fn apply_control_step(hardware: &mut dyn Hardware, id: &SensorId, step: Step, errors: &mut Vec<String>) {
+    match step {
+        Step::Idle => {}
+        Step::RestoreDefault => {
+            if let Err(error) = hardware.restore_default(id) {
+                errors.push(format!("{id}: 交还固件失败：{error}"));
+            }
+        }
+        Step::Set { percent, force } => {
+            if let Err(error) = hardware.set_percent(id, percent, force) {
+                errors.push(format!("{id}: 写入 {percent:.1}% 失败：{error}"));
+            }
+        }
+    }
 }

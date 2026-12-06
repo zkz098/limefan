@@ -162,6 +162,12 @@ pub struct CalibrationOutcome {
 }
 
 impl CalibrationOutcome {
+    /// 根据校准点推断该通道的硬件角色（普通风扇 / 疑似水泵 / 未接）。
+    #[must_use]
+    pub fn inferred_role(&self) -> crate::ChannelRole {
+        crate::infer_channel_role(&self.points)
+    }
+
     /// 点数与转速范围是否够组成一张可用的表。
     ///
     /// 与 [`crate::calibration::Calibration::new`] 的判据一致：至少 2 个点、

@@ -10,6 +10,7 @@
 //! 形状与侧车协议一致（JSON + 长度前缀、扁平响应、`ok`/`error`/`errorKind`），
 //! 因为它们共用同一个传输层（[`limefan_ipc::transport`]）与同一套错误词汇。
 
+use limefan_config::AutoProfileRule;
 use limefan_core::{CalibrationAbort, CalibrationOutcome, CalibrationProgress};
 use limefan_engine::Snapshot;
 pub use limefan_ipc::ErrorKind as CtlErrorKind;
@@ -61,6 +62,14 @@ pub enum CtlRequest {
     RestoreControl { control: String },
     /// 交还全部控制权（临时让位给别的软件）。
     RestoreAll,
+    /// 开关应急 100% 满速模式。
+    SetEmergencyMode { active: bool },
+    /// 读取场景联动规则。
+    Rules,
+    /// 保存场景联动规则。
+    SaveRules { rules: Vec<AutoProfileRule> },
+    /// 暂停/恢复自动场景联动。
+    SetAutoRulesPaused { paused: bool },
     /// 让引擎宿主退出。
     Shutdown,
 }
@@ -86,6 +95,10 @@ impl CtlRequest {
             Self::CancelCalibration => "cancelCalibration",
             Self::RestoreControl { .. } => "restoreControl",
             Self::RestoreAll => "restoreAll",
+            Self::SetEmergencyMode { .. } => "setEmergencyMode",
+            Self::Rules => "rules",
+            Self::SaveRules { .. } => "saveRules",
+            Self::SetAutoRulesPaused { .. } => "setAutoRulesPaused",
             Self::Shutdown => "shutdown",
         }
     }
@@ -110,6 +123,12 @@ pub struct StatusPayload {
     /// 正在进行的校准任务。
     pub calibration: Option<CalibrationProgress>,
     pub current_profile: Option<String>,
+    /// 是否处于应急 100% 满速模式。
+    #[serde(default)]
+    pub emergency_mode: bool,
+    /// 当前命中并生效的场景联动规则名（如果有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_rule: Option<String>,
 }
 
 /// 配置档摘要（`profile list` 需要的信息）。
@@ -159,6 +178,8 @@ pub struct CtlResponse {
     /// TOML 文本（`Config` 请求的响应）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<AutoProfileRule>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }

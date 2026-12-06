@@ -39,6 +39,8 @@ pub struct EngineHandler {
     /// 处理器被移进服务端线程里，宿主拿不到它的 `is_shutting_down()`，
     /// 所以用一个两边都能看见的原子量。
     shutdown_flag: Arc<AtomicBool>,
+    active_rule: Arc<Mutex<Option<String>>>,
+    auto_rules_paused: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for EngineHandler {
@@ -72,7 +74,19 @@ impl EngineHandler {
             shutdown: false,
             notes,
             shutdown_flag,
+            active_rule: Arc::new(Mutex::new(None)),
+            auto_rules_paused: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    #[must_use]
+    pub fn active_rule_slot(&self) -> &Arc<Mutex<Option<String>>> {
+        &self.active_rule
+    }
+
+    #[must_use]
+    pub fn auto_rules_paused(&self) -> &Arc<AtomicBool> {
+        &self.auto_rules_paused
     }
 
     /// 宿主写提示的通道（写进去会出现在 `status.warnings` 里）。
@@ -133,6 +147,8 @@ impl EngineHandler {
             enabled_controls: enabled,
             calibration: engine.calibration_status(),
             current_profile: self.store.current().ok().flatten(),
+            emergency_mode: engine.emergency_mode(),
+            active_rule: self.active_rule.lock().ok().and_then(|guard| guard.clone()),
         };
         CtlResponse::succeed().with(|response| response.status = Some(payload))
     }
@@ -269,6 +285,28 @@ impl CtlHandler for EngineHandler {
             CtlRequest::CancelCalibration => self.handle_cancel_calibration(),
             CtlRequest::RestoreAll => {
                 self.lock().restore_all();
+                CtlResponse::succeed()
+            }
+            CtlRequest::SetEmergencyMode { active } => {
+                self.lock().set_emergency_mode(active);
+                CtlResponse::succeed()
+            }
+            CtlRequest::Rules => match limefan_config::load_rules(self.store.root()) {
+                Ok(cfg) => CtlResponse::succeed().with(|response| response.rules = Some(cfg.rules)),
+                Err(error) => CtlResponse::failure(CtlErrorKind::Internal, error.to_string()),
+            },
+            CtlRequest::SaveRules { rules } => {
+                let cfg = limefan_config::RulesConfig { rules };
+                match limefan_config::save_rules(self.store.root(), &cfg) {
+                    Ok(_) => CtlResponse::succeed(),
+                    Err(error) => CtlResponse::failure(CtlErrorKind::Internal, error.to_string()),
+                }
+            }
+            CtlRequest::SetAutoRulesPaused { paused } => {
+                self.auto_rules_paused.store(paused, Ordering::Relaxed);
+                if paused && let Ok(mut guard) = self.active_rule.lock() {
+                    *guard = None;
+                }
                 CtlResponse::succeed()
             }
             CtlRequest::RestoreControl { control } => self.handle_restore_control(&control),

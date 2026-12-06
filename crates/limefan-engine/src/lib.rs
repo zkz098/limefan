@@ -20,12 +20,14 @@ pub mod engine;
 pub mod error;
 pub mod hardware;
 pub mod mock;
+pub mod safety;
 
 pub use calibration_job::{CalibrationJob, CalibrationResult, CalibrationState, MAX_CALIBRATION_TICKS};
 pub use composite::CompositeHardware;
 pub use dry_run::{DryRunHardware, DryRunWrite};
 pub use engine::{ControlSnapshot, Engine, MAX_REFRESH_FAILURES, Snapshot, TICK};
 pub use error::EngineError;
+pub use safety::{AlertKind, EngineAlert};
 
 // 配置模型住在 `limefan-config`；这里 re-export 是为了让调用方只需要依赖一个 crate。
 pub use hardware::{ControlInfo, Hardware, HwError, HwSnapshot, SensorInfo};

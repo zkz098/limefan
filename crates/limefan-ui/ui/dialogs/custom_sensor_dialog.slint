@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 新建自定义传感器对话框。
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { SensorRow } from "../types.slint";
+import { PrimaryButton, SecondaryButton, IconButton, SearchField, RiIcon } from "../components.slint";
+
+export component CustomSensorDialog inherits Rectangle {
+    in-out property <bool> open: false;
+    in-out property <string> sensor_name: "自定义传感器";
+    /// "mix" | "time_average" | "offset" | "file"
+    in-out property <string> sensor_kind: "time_average";
+    in-out property <string> source_id: "";
+    /// Mix 选中的第二个传感器或逗号分隔列表；其他类型按需使用 param_value。
+    in-out property <string> param_value: "10";
+    in property <[SensorRow]> sensors;
+
+    callback created(string, string, string, string);
+
+    visible: root.open;
+    background: Theme.scrim;
+
+    TouchArea {}
+
+    Rectangle {
+        width: 520px;
+        height: 520px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 12px;
+        background: Theme.bg_raised;
+        border-width: 1px;
+        border-color: Theme.border_strong;
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: @tr("新建自定义传感器");
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    icon: @image-url("../assets/icons/close-line.svg");
+                    clicked => { root.open = false; }
+                }
+            }
+
+            // 名称
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: @tr("传感器名称"); color: Theme.text_muted; font-size: Theme.font_small; }
+                SearchField {
+                    text <=> root.sensor_name;
+                    placeholder: @tr("例如：CPU 平滑温度");
+                }
+            }
+
+            // 类型选择
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: @tr("传感器类型"); color: Theme.text_muted; font-size: Theme.font_small; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    SecondaryButton {
+                        horizontal-stretch: 1;
+                        text: @tr("时间平均");
+                        active: root.sensor_kind == "time_average";
+                        clicked => {
+                            root.sensor_kind = "time_average";
+                            root.param_value = "10";
+                        }
+                    }
+                    SecondaryButton {
+                        horizontal-stretch: 1;
+                        text: @tr("偏移补偿");
+                        active: root.sensor_kind == "offset";
+                        clicked => {
+                            root.sensor_kind = "offset";
+                            root.param_value = "-5.0";
+                        }
+                    }
+                    SecondaryButton {
+                        horizontal-stretch: 1;
+                        text: @tr("混合取大");
+                        active: root.sensor_kind == "mix";
+                        clicked => {
+                            root.sensor_kind = "mix";
+                            root.param_value = "max";
+                        }
+                    }
+                    SecondaryButton {
+                        horizontal-stretch: 1;
+                        text: @tr("外部文件");
+                        active: root.sensor_kind == "file";
+                        clicked => {
+                            root.sensor_kind = "file";
+                            root.param_value = "C:\\temp\\sensor.txt";
+                        }
+                    }
+                }
+            }
+
+            // 参数输入
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: root.sensor_kind == "time_average" ? @tr("平均窗口大小（tick 数，1 tick = 1 秒）")
+                        : (root.sensor_kind == "offset" ? @tr("温度偏移量（°C，正负均可）")
+                        : (root.sensor_kind == "mix" ? @tr("混合函数（max / min / average / sum）")
+                        : @tr("温度文件路径（读取第一行摄氏度数值）")));
+                    color: Theme.text_muted;
+                    font-size: Theme.font_small;
+                }
+                SearchField {
+                    text <=> root.param_value;
+                    placeholder: "";
+                }
+            }
+
+            // 源传感器选择（File 类型除外）
+            if root.sensor_kind != "file" : VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 4px;
+                Text {
+                    text: root.sensor_kind == "mix"
+                        ? @tr("选择基础温度源（可在配置文件中继续追加多个）")
+                        : @tr("选择基础温度传感器");
+                    color: Theme.text_muted;
+                    font-size: Theme.font_small;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Theme.radius_control;
+                    background: Theme.bg_sunken;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 4px;
+                            for s in root.sensors : Rectangle {
+                                visible: s.kind == "temperature";
+                                height: self.visible ? 32px : 0px;
+                                border-radius: Theme.radius_control;
+                                background: root.source_id == s.id ? Theme.accent_soft : transparent;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.source_id = s.id; }
+                                }
+                                if self.visible : HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    alignment: space-between;
+                                    Text {
+                                        text: s.name + " (" + s.id + ")";
+                                        color: root.source_id == s.id ? Theme.accent : Theme.text;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: s.value;
+                                        color: Theme.text_muted;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.sensor_kind == "file" : Rectangle { vertical-stretch: 1; }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                SecondaryButton {
+                    text: @tr("取消");
+                    clicked => { root.open = false; }
+                }
+                PrimaryButton {
+                    text: @tr("创建");
+                    icon: @image-url("../assets/icons/check-line.svg");
+                    enabled: root.sensor_name != "" && (root.sensor_kind == "file" || root.source_id != "");
+                    clicked => {
+                        root.created(root.sensor_name, root.sensor_kind, root.source_id, root.param_value);
+                        root.open = false;
+                    }
+                }
+            }
+        }
+    }
+}

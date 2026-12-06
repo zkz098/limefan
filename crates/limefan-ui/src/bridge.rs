@@ -67,6 +67,18 @@ pub enum UiCommand {
     },
     CancelCalibration,
     RestoreAll,
+    SetEmergencyMode {
+        active: bool,
+    },
+    CreateCustomSensor {
+        entry: limefan_config::CustomSensorEntry,
+    },
+    DeleteCustomSensor {
+        name: String,
+    },
+    SaveRules {
+        rules: Vec<limefan_config::AutoProfileRule>,
+    },
     LoadProfile {
         name: String,
     },
@@ -87,6 +99,10 @@ pub struct Update {
     pub config: limefan_config::LimefanConfig,
     /// 可用配置档列表。
     pub profiles: Vec<limefan_ctl::ProfileDto>,
+    /// 场景联动规则列表。
+    pub rules: Vec<limefan_config::AutoProfileRule>,
+    /// 刚刚结束的校准结果（一次性取走）。
+    pub calibration_result: Option<limefan_ctl::CalibrationResultPayload>,
 }
 
 /// 桥的发送端（UI 线程持有）。
@@ -133,6 +149,8 @@ fn worker(
     // 上一次成功拉到的配置：只在配置变化时重新拉（SaveProfile/LoadProfile 之后）
     let mut config = limefan_config::LimefanConfig::empty();
     let mut profiles = Vec::new();
+    let mut rules = Vec::new();
+    let mut was_calibrating = false;
     let mut dirty = true;
 
     loop {
@@ -163,7 +181,8 @@ fn worker(
 
         // 3) 拉一次快照
         if let Some(active) = client.as_mut() {
-            match sample(active, &mut config, &mut profiles, &mut dirty) {
+            match sample_all(active, &mut config, &mut profiles, &mut rules, &mut was_calibrating, &mut dirty)
+            {
                 Ok(update) => on_update(update),
                 Err(error) => {
                     on_error(format!("{error}"));
@@ -177,14 +196,35 @@ fn worker(
 }
 
 /// 拉一次（状态 + 快照 + 配置）。
+#[cfg_attr(not(test), allow(dead_code))]
 fn sample(
     client: &mut CtlClient,
     config: &mut limefan_config::LimefanConfig,
     profiles: &mut Vec<limefan_ctl::ProfileDto>,
     dirty: &mut bool,
 ) -> Result<Update, limefan_ipc::IpcError> {
+    let mut rules = Vec::new();
+    let mut was_calibrating = false;
+    sample_all(client, config, profiles, &mut rules, &mut was_calibrating, dirty)
+}
+
+fn sample_all(
+    client: &mut CtlClient,
+    config: &mut limefan_config::LimefanConfig,
+    profiles: &mut Vec<limefan_ctl::ProfileDto>,
+    rules: &mut Vec<limefan_config::AutoProfileRule>,
+    was_calibrating: &mut bool,
+    dirty: &mut bool,
+) -> Result<Update, limefan_ipc::IpcError> {
     let status = client.status()?;
     let snapshot = client.snapshot()?;
+    let is_calibrating = status.calibration.is_some();
+    let calibration_result = if *was_calibrating && !is_calibrating {
+        client.take_calibration_result().ok().flatten()
+    } else {
+        None
+    };
+    *was_calibrating = is_calibrating;
     if *dirty {
         // 配置只改一次拉一次：它有几 KB，没必要每 500ms 拉
         if let Ok(toml) = client.config_toml()
@@ -195,9 +235,19 @@ fn sample(
         if let Ok(list) = client.profiles() {
             *profiles = list;
         }
+        if let Ok(list) = client.rules() {
+            *rules = list;
+        }
         *dirty = false;
     }
-    Ok(Update { status, snapshot, config: config.clone(), profiles: profiles.clone() })
+    Ok(Update {
+        status,
+        snapshot,
+        config: config.clone(),
+        profiles: profiles.clone(),
+        rules: rules.clone(),
+        calibration_result,
+    })
 }
 
 /// 把一条界面命令发给引擎。
@@ -214,6 +264,28 @@ fn apply(
         UiCommand::StartCalibration { control, fast } => client.start_calibration(control, *fast),
         UiCommand::CancelCalibration => client.cancel_calibration(),
         UiCommand::RestoreAll => client.restore_all(),
+        UiCommand::SetEmergencyMode { active } => client.set_emergency_mode(*active),
+        UiCommand::CreateCustomSensor { entry } => {
+            if !config.custom_sensors.iter().any(|s| s.name == entry.name) {
+                config.custom_sensors.push(entry.clone());
+                let toml = limefan_config::to_toml_string(config).unwrap_or_default();
+                client.apply_config(&toml)?;
+                *dirty = true;
+            }
+            Ok(())
+        }
+        UiCommand::DeleteCustomSensor { name } => {
+            config.custom_sensors.retain(|s| s.name != *name);
+            let toml = limefan_config::to_toml_string(config).unwrap_or_default();
+            client.apply_config(&toml)?;
+            *dirty = true;
+            Ok(())
+        }
+        UiCommand::SaveRules { rules } => {
+            client.save_rules(rules.clone())?;
+            *dirty = true;
+            Ok(())
+        }
         UiCommand::LoadProfile { name } => {
             client.load_profile(name)?;
             *dirty = true;

@@ -91,3 +91,25 @@ export struct CalibrationBanner {
     current_percent: int,
     recorded_points: int,
 }
+
+/// 自定义传感器列表行。
+export struct CustomSensorRow {
+    name: string,
+    /// "mix" | "timeAverage" | "offset" | "file"
+    kind: string,
+    kind_label: string,
+    summary: string,
+    value: string,
+}
+
+/// 场景联动规则行。
+export struct AutoRuleRow {
+    name: string,
+    profile: string,
+    enabled: bool,
+    priority: int,
+    debounce_seconds: int,
+    trigger_kind: string,
+    trigger_summary: string,
+    active: bool,
+}

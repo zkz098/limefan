@@ -513,4 +513,79 @@ mod tests {
         assert_eq!(cal.points().len(), 2);
         assert_eq!(cal.points()[0].rpm, 600);
     }
+
+    #[test]
+    fn infers_unconnected_pump_and_fan_from_calibration() {
+        assert_eq!(
+            infer_channel_role(&[CalibrationPoint::new(10, 0, false), CalibrationPoint::new(100, 0, false)]),
+            ChannelRole::Unconnected
+        );
+        assert_eq!(
+            infer_channel_role(&[
+                CalibrationPoint::new(10, 1400, false),
+                CalibrationPoint::new(50, 2100, false),
+                CalibrationPoint::new(100, 2800, false),
+            ]),
+            ChannelRole::Pump
+        );
+        assert_eq!(
+            infer_channel_role(&[
+                CalibrationPoint::new(10, 0, false),
+                CalibrationPoint::new(40, 900, false),
+                CalibrationPoint::new(100, 1800, false),
+            ]),
+            ChannelRole::Fan
+        );
+    }
+
+    #[test]
+    fn infers_role_from_name_and_live_rpm() {
+        assert_eq!(infer_role_from_name_and_rpm("AIO Pump", None), Some(ChannelRole::Pump));
+        assert_eq!(infer_role_from_name_and_rpm("Fan #5", Some(0.0)), Some(ChannelRole::Unconnected));
+        assert_eq!(infer_role_from_name_and_rpm("Fan #7", Some(2800.0)), Some(ChannelRole::Pump));
+        assert_eq!(infer_role_from_name_and_rpm("Chassis Fan 1", Some(1050.0)), None);
+    }
+}
+
+/// 根据校准曲线或实时转速推断出的通道角色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelRole {
+    /// 未连接风扇（全量程 0 RPM）。
+    Unconnected,
+    /// 疑似水泵（高满载转速且低占空比段不停转）。
+    Pump,
+    /// 普通散热风扇。
+    Fan,
+}
+
+/// 根据校准点集合推断通道角色。
+#[must_use]
+pub fn infer_channel_role(points: &[CalibrationPoint]) -> ChannelRole {
+    let max_rpm = points.iter().map(|point| point.rpm).max().unwrap_or(0);
+    if max_rpm == 0 {
+        return ChannelRole::Unconnected;
+    }
+    let min_nonzero = points.iter().filter(|point| point.rpm > 0).map(|point| point.rpm).min().unwrap_or(0);
+    let stops_at_low = points.iter().any(|point| point.percent <= 15 && point.rpm == 0);
+    if (max_rpm >= 2200 && !stops_at_low && min_nonzero >= 1000)
+        || (max_rpm >= 2600 && (f32::from(min_nonzero) / f32::from(max_rpm) >= 0.35 || !stops_at_low))
+    {
+        return ChannelRole::Pump;
+    }
+    ChannelRole::Fan
+}
+
+/// 在尚未校准时，结合名称与当前转速推断通道角色。
+#[must_use]
+pub fn infer_role_from_name_and_rpm(name: &str, current_rpm: Option<f32>) -> Option<ChannelRole> {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("pump") || lower.contains("aio") || name.contains("水泵") {
+        return Some(ChannelRole::Pump);
+    }
+    match current_rpm {
+        Some(0.0) => Some(ChannelRole::Unconnected),
+        Some(rpm) if rpm >= 2300.0 => Some(ChannelRole::Pump),
+        _ => None,
+    }
 }

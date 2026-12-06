@@ -37,15 +37,20 @@
 pub mod migrate;
 pub mod model;
 pub mod profiles;
+pub mod rules;
 pub mod toml_format;
 
 pub use migrate::{MIGRATIONS, MIN_SUPPORTED_VERSION, MigrateError, migrate};
 pub use model::{
-    CurveEntry, CustomSensorEntry, FORMAT_VERSION, HardwareInventory, LimefanConfig, SensorOverride,
-    detect_curve_cycle, detect_custom_sensor_cycle, index_by_name, topological_order,
+    CurveEntry, CustomSensorEntry, FORMAT_VERSION, HardwareInventory, LimefanConfig, SafetyConfig,
+    SensorOverride, detect_curve_cycle, detect_custom_sensor_cycle, index_by_name, topological_order,
 };
 pub use profiles::{
     APP_DIR, DEFAULT_PROFILE, PROFILE_EXTENSION, PROFILES_DIR, ProfileInfo, ProfileStore, STATE_FILE, State,
     validate_profile_name,
+};
+pub use rules::{
+    AutoProfileRule, RULES_FILE, RuleContext, RuleEvaluator, RuleTransition, RuleTrigger, RulesConfig,
+    load_rules, rules_path, save_rules,
 };
 pub use toml_format::{ConfigError, load, parse, save, to_toml_string, write_atomic};

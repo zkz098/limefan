@@ -3,8 +3,8 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme, ColorModePref } from "../theme.slint";
-import { ProfileRow } from "../types.slint";
-import { RiIcon, PrimaryButton, SecondaryButton, DangerButton, CheckBox, Badge, Card } from "../components.slint";
+import { AutoRuleRow, ProfileRow } from "../types.slint";
+import { RiIcon, PrimaryButton, SecondaryButton, DangerButton, IconButton, CheckBox, Badge, Card, SearchField } from "../components.slint";
 
 export component SettingsPage inherits ScrollView {
     in property <bool> connected: false;
@@ -13,6 +13,11 @@ export component SettingsPage inherits ScrollView {
     in property <int> ticks: 0;
     in property <string> current_profile: "";
     in property <[ProfileRow]> profiles;
+    in property <[AutoRuleRow]> auto_rules;
+    in-out property <string> new_rule_name: "";
+    in-out property <string> new_rule_profile: "";
+    in-out property <string> new_rule_kind: "process_running";
+    in-out property <string> new_rule_arg: "game.exe";
     in-out property <bool> minimize_to_tray: true;
     in property <string> language: "zh-CN";
     in property <string> app_version: "";
@@ -25,6 +30,9 @@ export component SettingsPage inherits ScrollView {
     callback language_changed(string);
     callback profile_loaded(string);
     callback profile_saved(string);
+    callback rule_created(string, string, string, string);
+    callback rule_toggled(string, bool);
+    callback rule_deleted(string);
     callback restore_all();
     callback connect_requested();
     callback shutdown_requested();
@@ -211,6 +219,125 @@ export component SettingsPage inherits ScrollView {
                         text: @tr("停止后台服务");
                         icon: @image-url("../assets/icons/pause-line.svg");
                         clicked => { root.shutdown_requested(); }
+                    }
+                }
+            }
+        }
+
+        // 3. 场景联动（自动切换配置档）
+        Card {
+            VerticalLayout {
+                padding: Theme.gap_card;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    RiIcon { icon_source: @image-url("../assets/icons/rocket-line.svg"); icon_color: Theme.accent; }
+                    Text { text: @tr("场景联动（自动切换配置档）"); color: Theme.text; font-size: 14px; font-weight: 700; }
+                }
+
+                if root.auto_rules.length == 0 : Text {
+                    text: @tr("暂无规则。可按进程运行、电源状态或时间段自动切换配置档。");
+                    color: Theme.text_muted;
+                    font-size: Theme.font_small;
+                }
+
+                for r in root.auto_rules : Rectangle {
+                    height: 44px;
+                    border-radius: Theme.radius_control;
+                    background: r.active ? Theme.accent_soft : Theme.bg_sunken;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        alignment: center;
+
+                        CheckBox {
+                            text: "";
+                            checked: r.enabled;
+                            toggled => { root.rule_toggled(r.name, !r.enabled); }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Text { text: r.name; color: Theme.text; font-size: Theme.font_body; font-weight: 600; }
+                                Text { text: "→ " + r.profile; color: Theme.accent; font-size: Theme.font_small; font-weight: 600; }
+                            }
+                            Text { text: r.trigger_summary; color: Theme.text_muted; font-size: 11px; }
+                        }
+
+                        if r.active : Badge {
+                            text: @tr("生效中");
+                            tone: "success";
+                        }
+
+                        IconButton {
+                            icon: @image-url("../assets/icons/delete-bin-line.svg");
+                            clicked => { root.rule_deleted(r.name); }
+                        }
+                    }
+                }
+
+                if root.connected : VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SearchField {
+                            horizontal-stretch: 1;
+                            text <=> root.new_rule_name;
+                            placeholder: @tr("规则名称（如：游戏模式）");
+                        }
+                        SearchField {
+                            horizontal-stretch: 1;
+                            text <=> root.new_rule_profile;
+                            placeholder: @tr("目标配置档名");
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        SecondaryButton {
+                            text: @tr("进程");
+                            active: root.new_rule_kind == "process_running";
+                            clicked => {
+                                root.new_rule_kind = "process_running";
+                                root.new_rule_arg = "game.exe";
+                            }
+                        }
+                        SecondaryButton {
+                            text: @tr("电源AC");
+                            active: root.new_rule_kind == "power_source";
+                            clicked => {
+                                root.new_rule_kind = "power_source";
+                                root.new_rule_arg = "ac";
+                            }
+                        }
+                        SecondaryButton {
+                            text: @tr("时间段");
+                            active: root.new_rule_kind == "time_window";
+                            clicked => {
+                                root.new_rule_kind = "time_window";
+                                root.new_rule_arg = "22:00-07:00";
+                            }
+                        }
+                        SearchField {
+                            horizontal-stretch: 1;
+                            text <=> root.new_rule_arg;
+                            placeholder: @tr("进程名 / ac|dc / HH:MM-HH:MM");
+                        }
+                        PrimaryButton {
+                            text: @tr("添加规则");
+                            icon: @image-url("../assets/icons/add-line.svg");
+                            enabled: root.new_rule_name != "" && root.new_rule_profile != "" && root.new_rule_arg != "";
+                            clicked => {
+                                root.rule_created(root.new_rule_name, root.new_rule_profile, root.new_rule_kind, root.new_rule_arg);
+                                root.new_rule_name = "";
+                            }
+                        }
                     }
                 }
             }

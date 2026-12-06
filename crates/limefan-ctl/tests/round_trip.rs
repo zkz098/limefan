@@ -320,6 +320,8 @@ fn status_payload_is_serialisable_for_the_ui() {
         enabled_controls: 1,
         calibration: None,
         current_profile: Some("默认".into()),
+        emergency_mode: false,
+        active_rule: None,
     };
     let json = serde_json::to_string(&status).unwrap();
     let back: StatusPayload = serde_json::from_str(&json).unwrap();

@@ -540,8 +540,8 @@ fn hardware_adopt(
     dry_run: bool,
     include_gpu: bool,
 ) -> AnyResult {
-    let session = open_session(settings)?;
-    let adopted = adopt_config(&session.hardware, include_gpu);
+    let mut session = open_session(settings)?;
+    let adopted = adopt_config(&mut session.hardware, include_gpu);
     let config = adopted.config;
     if dry_run {
         print!("{}", limefan_config::to_toml_string(&config)?);
@@ -565,6 +565,20 @@ fn hardware_adopt(
     match &adopted.board_source {
         Some(id) => println!("  主板 → {id}"),
         None => println!("  主板 → （没找到像主板的温度源）"),
+    }
+    if !adopted.pump_controls.is_empty() {
+        println!();
+        println!("检测到疑似水泵通道（已单独绑定到安全的 `Pump` 曲线，不停转）：");
+        for id in &adopted.pump_controls {
+            println!("  * {id}");
+        }
+    }
+    if !adopted.unconnected_controls.is_empty() {
+        println!();
+        println!("检测到 0 RPM 未接通道（已默认禁用）：");
+        for id in &adopted.unconnected_controls {
+            println!("  * {id}");
+        }
     }
     println!();
     println!("注意：LHM 对不在它主板表里的板子只会给通用名字（`Temperature #1`…），");

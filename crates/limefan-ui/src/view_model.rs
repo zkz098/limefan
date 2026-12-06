@@ -10,11 +10,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use limefan_config::LimefanConfig;
+use limefan_config::{AutoProfileRule, LimefanConfig, RuleTrigger};
+use limefan_core::CustomSensorConfig;
 use limefan_ctl::{ProfileDto, StatusPayload};
 use limefan_engine::{ControlSnapshot, Snapshot};
 
-use crate::ui::{CalibrationBanner, ControlRow, CurveRow, Notice, ProfileRow, SensorRow};
+use crate::ui::{
+    AutoRuleRow, CalibrationBanner, ControlRow, CurveRow, CustomSensorRow, Notice, ProfileRow, SensorRow,
+};
 
 /// 读数缺省值：界面用**负数**表示"读不到"。
 ///
@@ -558,4 +561,75 @@ pub fn set_graph_points(
 #[must_use]
 pub fn reading_map(values: &BTreeMap<String, Option<f32>>) -> Vec<(String, String)> {
     values.iter().map(|(id, value)| (id.clone(), format_reading(*value, "", 1))).collect()
+}
+
+/// 自定义传感器列表。
+#[must_use]
+pub fn custom_sensor_rows(config: &LimefanConfig, snapshot: &Snapshot) -> Vec<CustomSensorRow> {
+    config
+        .custom_sensors
+        .iter()
+        .map(|entry| {
+            let (kind_label, summary) = match &entry.config {
+                CustomSensorConfig::Mix { function, sensors, .. } => {
+                    (format!("混合 ({function:?})"), sensors.join(", "))
+                }
+                CustomSensorConfig::TimeAverage { sensor, window } => {
+                    ("时间平均".to_string(), format!("{sensor}（窗口 {window} tick）"))
+                }
+                CustomSensorConfig::Offset { sensor, offset, proportional } => {
+                    let unit = if *proportional { "%" } else { "°C" };
+                    ("偏移补偿".to_string(), format!("{sensor} ({offset:+.1} {unit})"))
+                }
+                CustomSensorConfig::File { path } => ("外部文件".to_string(), path.display().to_string()),
+            };
+            let reading = snapshot.temps.get(&entry.name).copied().flatten();
+            CustomSensorRow {
+                name: entry.name.clone().into(),
+                kind: entry.config.kind().into(),
+                kind_label: kind_label.into(),
+                summary: summary.into(),
+                value: format_reading(reading, "°C", 1).into(),
+            }
+        })
+        .collect()
+}
+
+/// 场景联动规则列表。
+#[must_use]
+pub fn auto_rule_rows(rules: &[AutoProfileRule], active_rule: Option<&str>) -> Vec<AutoRuleRow> {
+    rules
+        .iter()
+        .map(|rule| {
+            let (trigger_kind, trigger_summary) = match &rule.trigger {
+                RuleTrigger::ProcessRunning { names } => {
+                    ("process_running", format!("进程：{}", names.join(", ")))
+                }
+                RuleTrigger::PowerSource { on_ac } => {
+                    ("power_source", if *on_ac { "电源：接通 AC".into() } else { "电源：使用电池".into() })
+                }
+                RuleTrigger::TimeWindow { start, end } => ("time_window", format!("时段：{start} – {end}")),
+            };
+            AutoRuleRow {
+                name: rule.name.clone().into(),
+                profile: rule.profile.clone().into(),
+                enabled: rule.enabled,
+                priority: rule.priority,
+                debounce_seconds: rule.debounce_seconds as i32,
+                trigger_kind: trigger_kind.into(),
+                trigger_summary: trigger_summary.into(),
+                active: active_rule == Some(rule.name.as_str()),
+            }
+        })
+        .collect()
+}
+
+/// 把引擎快照里的异常告警转成横幅通知。
+#[must_use]
+pub fn alert_notices(snapshot: &Snapshot) -> Vec<Notice> {
+    snapshot
+        .alerts
+        .iter()
+        .map(|alert| Notice { text: alert.message.clone().into(), tone: "danger".into() })
+        .collect()
 }

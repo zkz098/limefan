@@ -26,7 +26,9 @@ pub mod scanner;
 pub mod tick;
 pub mod trend;
 
-pub use calibration::{Calibration, CalibrationPoint};
+pub use calibration::{
+    Calibration, CalibrationPoint, ChannelRole, infer_channel_role, infer_role_from_name_and_rpm,
+};
 pub use control::{ControlConfig, ControlInput, ControlRuntime, CurveSample, Step};
 pub use curve::{
     AutoConfig, CommandMode, CurveConfig, CurveInput, CurvePoint, FanCurve, FlatConfig, GraphConfig,

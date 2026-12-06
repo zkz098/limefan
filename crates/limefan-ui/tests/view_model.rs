@@ -164,6 +164,8 @@ fn notices_carry_every_warning_and_pick_a_tone() {
         enabled_controls: 7,
         calibration: None,
         current_profile: Some("default".into()),
+        emergency_mode: false,
+        active_rule: None,
     };
     let notices = notices(&status);
     assert_eq!(notices.len(), 3, "一条都不能丢");
@@ -185,6 +187,8 @@ fn the_engine_summary_mentions_the_backend_and_ticks() {
         enabled_controls: 2,
         calibration: None,
         current_profile: None,
+        emergency_mode: false,
+        active_rule: None,
     };
     let text = engine_summary(&status);
     assert!(text.contains("mock"), "{text}");

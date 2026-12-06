@@ -19,6 +19,7 @@
 
 pub mod daemon;
 pub mod log;
+pub mod rules_watcher;
 pub mod signal;
 pub mod supervisor;
 pub mod task;

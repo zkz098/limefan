@@ -19,6 +19,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
+pub mod actions;
 pub mod bridge;
 pub mod curve_edit;
 pub mod curve_path;

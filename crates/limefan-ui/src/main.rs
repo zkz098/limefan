@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use limefan_ctl::{LockError, UiLock};
+use limefan_ui::actions;
 use limefan_ui::bridge::{Bridge, UiCommand, Update};
 use limefan_ui::curve_path::{NormPoint, svg_path};
 use limefan_ui::ui::{MainWindow, Notice, SensorRow, Theme, TrayIcon};
@@ -40,13 +41,18 @@ fn main() -> Result<(), slint::PlatformError> {
     let tray = TrayIcon::new()?;
     let _ = tray.show();
 
+    let rules_cache = Arc::new(Mutex::new(Vec::new()));
     let bridge = Bridge::spawn(
         limefan_ipc::PipeName::new(CTL_PIPE).expect("管道名"),
         Duration::from_secs(2),
         {
             let window = window.as_weak();
             let tray = tray.as_weak();
+            let rules_cache = Arc::clone(&rules_cache);
             move |update| {
+                if let Ok(mut guard) = rules_cache.lock() {
+                    *guard = update.rules.clone();
+                }
                 let window = window.clone();
                 let tray = tray.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -55,6 +61,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     if let Some(tray) = tray.upgrade() {
                         tray.set_status_tooltip(view_model::engine_summary(&update.status).into());
+                        tray.set_emergency_mode(update.status.emergency_mode);
                     }
                 });
             }
@@ -77,6 +84,7 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_control_callbacks(&window, &bridge);
     wire_curve_callbacks(&window, &bridge);
     wire_settings_callbacks(&window, &bridge);
+    actions::wire_feature_callbacks(&window, &tray, &bridge, rules_cache);
     wire_tray_callbacks(&window, &tray, &bridge);
 
     window.show()?;
@@ -530,6 +538,7 @@ struct UiState {
     editing: Editing,
     all_sensors: Vec<SensorRow>,
     last_curves: Vec<limefan_ui::ui::CurveRow>,
+    last_calibration_notice: Option<Notice>,
 }
 
 /// 曲线编辑器正在编辑的点集。
@@ -615,7 +624,21 @@ fn apply_update(window: &MainWindow, update: &Update, state: &mut UiState) {
     window.set_version(update.status.version.clone().into());
     window.set_ticks(update.status.ticks as i32);
     window.set_profile(update.status.current_profile.clone().unwrap_or_default().into());
+    window.set_emergency_mode(update.status.emergency_mode);
     window.set_calibration(view_model::calibration_banner(&update.status));
+
+    window.set_auto_rules(ModelRc::new(VecModel::from(view_model::auto_rule_rows(
+        &update.rules,
+        update.status.active_rule.as_deref(),
+    ))));
+    window.set_custom_sensors(ModelRc::new(VecModel::from(view_model::custom_sensor_rows(
+        &update.config,
+        &update.snapshot,
+    ))));
+
+    if let Some(result) = &update.calibration_result {
+        state.last_calibration_notice = actions::calibration_role_notice(result);
+    }
 
     let controls = view_model::control_rows(&update.config, &update.snapshot);
     window.set_controls(ModelRc::new(VecModel::from(controls)));
@@ -634,6 +657,10 @@ fn apply_update(window: &MainWindow, update: &Update, state: &mut UiState) {
     window.set_profiles(ModelRc::new(VecModel::from(profiles)));
 
     let mut notices = view_model::notices(&update.status);
+    notices.extend(view_model::alert_notices(&update.snapshot));
+    if let Some(cal_notice) = &state.last_calibration_notice {
+        notices.push(cal_notice.clone());
+    }
     if let Some(error) = update.snapshot.errors.first() {
         notices.push(Notice { text: format!("最近的问题：{error}").into(), tone: "warning".into() });
     }
