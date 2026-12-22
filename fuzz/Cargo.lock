@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-config"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "limefan-core",
  "serde",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "serde",
  "thiserror",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-ctl"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "libc",
  "limefan-config",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-engine"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "limefan-config",
  "limefan-core",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-ipc"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "interprocess",
  "serde",

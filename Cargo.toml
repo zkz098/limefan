@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 rust-version = "1.96"
 license = "GPL-3.0-or-later"
@@ -27,17 +27,17 @@ categories = ["hardware-support", "gui"]
 keywords = ["fan", "pwm", "superio", "cooling", "windows"]
 
 [workspace.dependencies]
-limefan-core = { path = "crates/limefan-core", version = "0.1.4" }
-limefan-config = { path = "crates/limefan-config", version = "0.1.4" }
-limefan-ipc = { path = "crates/limefan-ipc", version = "0.1.4" }
-limefan-engine = { path = "crates/limefan-engine", version = "0.1.4" }
-limefan-ctl = { path = "crates/limefan-ctl", version = "0.1.4" }
-limefan-service = { path = "crates/limefan-service", version = "0.1.4" }
-limefan-ui = { path = "crates/limefan-ui", version = "0.1.4" }
-limefan-backend-lhm = { path = "crates/limefan-backend-lhm", version = "0.1.4" }
-limefan-backend-pawnio = { path = "crates/limefan-backend-pawnio", version = "0.1.4" }
-limefan-backend-hwmon = { path = "crates/limefan-backend-hwmon", version = "0.1.4" }
-limefan-backend-native = { path = "crates/limefan-backend-native", version = "0.1.4" }
+limefan-core = { path = "crates/limefan-core", version = "0.1.5" }
+limefan-config = { path = "crates/limefan-config", version = "0.1.5" }
+limefan-ipc = { path = "crates/limefan-ipc", version = "0.1.5" }
+limefan-engine = { path = "crates/limefan-engine", version = "0.1.5" }
+limefan-ctl = { path = "crates/limefan-ctl", version = "0.1.5" }
+limefan-service = { path = "crates/limefan-service", version = "0.1.5" }
+limefan-ui = { path = "crates/limefan-ui", version = "0.1.5" }
+limefan-backend-lhm = { path = "crates/limefan-backend-lhm", version = "0.1.5" }
+limefan-backend-pawnio = { path = "crates/limefan-backend-pawnio", version = "0.1.5" }
+limefan-backend-hwmon = { path = "crates/limefan-backend-hwmon", version = "0.1.5" }
+limefan-backend-native = { path = "crates/limefan-backend-native", version = "0.1.5" }
 
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
