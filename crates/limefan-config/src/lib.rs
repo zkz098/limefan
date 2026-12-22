@@ -34,12 +34,15 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 
+pub mod fancontrol_import;
 pub mod migrate;
 pub mod model;
 pub mod profiles;
 pub mod rules;
+pub mod sensor_filter;
 pub mod toml_format;
 
+pub use fancontrol_import::{ImportReport, import_fancontrol_file, import_fancontrol_json};
 pub use migrate::{MIGRATIONS, MIN_SUPPORTED_VERSION, MigrateError, migrate};
 pub use model::{
     CurveEntry, CustomSensorEntry, FORMAT_VERSION, HardwareInventory, LimefanConfig, SafetyConfig,
@@ -53,4 +56,5 @@ pub use rules::{
     AutoProfileRule, RULES_FILE, RuleContext, RuleEvaluator, RuleTransition, RuleTrigger, RulesConfig,
     load_rules, rules_path, save_rules,
 };
+pub use sensor_filter::{SuspectReason, classify_sensor_suspect, is_spd_pseudo_temp};
 pub use toml_format::{ConfigError, load, parse, save, to_toml_string, write_atomic};

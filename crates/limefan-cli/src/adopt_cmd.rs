@@ -143,13 +143,41 @@ pub(crate) fn adopt_config_from_parts(
         })
         .collect();
 
+    let sensor_overrides = collect_suspect_overrides(sensors, snapshot);
+
     AdoptResult {
-        config: LimefanConfig { curves, controls: configs, ..Default::default() },
+        config: LimefanConfig { curves, controls: configs, sensor_overrides, ..Default::default() },
         cpu_source: cpu_pick,
         board_source: board_pick,
         pump_controls,
         unconnected_controls,
     }
+}
+
+fn collect_suspect_overrides(
+    sensors: &[limefan_engine::SensorInfo],
+    snapshot: Option<&limefan_engine::HwSnapshot>,
+) -> Vec<limefan_config::SensorOverride> {
+    let Some(snap) = snapshot else {
+        return Vec::new();
+    };
+    let mut overrides = Vec::new();
+    for sensor in sensors {
+        let reading = match sensor.kind {
+            limefan_core::SensorKind::Temperature => snap.temps.get(&sensor.id).copied().flatten(),
+            limefan_core::SensorKind::Rpm => snap.rpms.get(&sensor.id).copied().flatten(),
+            limefan_core::SensorKind::Control => snap.controls.get(&sensor.id).copied().flatten(),
+            limefan_core::SensorKind::Other => None,
+        };
+        if limefan_config::classify_sensor_suspect(&sensor.id, &sensor.name, sensor.kind, reading).is_some() {
+            overrides.push(limefan_config::SensorOverride {
+                id: sensor.id.clone(),
+                name: None,
+                hidden: true,
+            });
+        }
+    }
+    overrides
 }
 
 /// 这个控制点是不是显卡风扇。

@@ -178,6 +178,18 @@ impl LimefanConfig {
         self.override_for(id).is_some_and(|o| o.hidden)
     }
 
+    /// 设置或取消隐藏某个传感器（同时清理无改名且未隐藏的空条目）。
+    pub fn set_sensor_hidden(&mut self, id: &str, hidden: bool) {
+        if let Some(existing) = self.sensor_overrides.iter_mut().find(|o| o.id == id) {
+            existing.hidden = hidden;
+            if !existing.hidden && existing.name.is_none() {
+                self.sensor_overrides.retain(|o| o.id != id);
+            }
+        } else if hidden {
+            self.sensor_overrides.push(SensorOverride { id: id.to_string(), name: None, hidden: true });
+        }
+    }
+
     #[must_use]
     pub fn override_for(&self, id: &str) -> Option<&SensorOverride> {
         self.sensor_overrides.iter().find(|o| o.id == id)

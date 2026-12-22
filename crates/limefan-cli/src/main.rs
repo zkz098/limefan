@@ -233,6 +233,20 @@ pub(crate) enum ProfileCommand {
         /// 配置档名字；省略则用当前配置档。
         name: Option<String>,
     },
+    /// 从 FanControl 的 `userConfig.json` 导入配置档。
+    ImportFancontrol {
+        /// FanControl 配置文件路径（通常为 `userConfig.json`）。
+        path: PathBuf,
+        /// 导入后保存的配置档名字。
+        #[arg(long, short = 'n', default_value = "fancontrol")]
+        name: String,
+        /// 导入后立即设为当前配置档。
+        #[arg(long)]
+        activate: bool,
+        /// 已存在同名配置档时允许覆盖。
+        #[arg(long)]
+        force: bool,
+    },
     /// 打印配置目录。
     Path,
 }

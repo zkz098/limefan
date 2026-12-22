@@ -38,6 +38,24 @@ export struct SensorRow {
     /// "temperature" | "rpm" | "control" | "other"
     kind: string,
     used: bool,
+    /// 是否被用户隐藏。
+    hidden: bool,
+    /// 是否被自动识别为疑似无效/伪传感器。
+    suspect: bool,
+    /// 疑似无效原因说明（正常传感器为空）。
+    suspect_reason: string,
+}
+
+/// 首次引导向导的硬件检测摘要。
+export struct OnboardingSummary {
+    valid_temp_count: int,
+    suspect_sensor_count: int,
+    control_count: int,
+    pump_count: int,
+    unconnected_count: int,
+    cpu_source: string,
+    board_source: string,
+    first_control_id: string,
 }
 
 /// 曲线列表行（覆盖全部 7 种 FanControl 曲线类型）。

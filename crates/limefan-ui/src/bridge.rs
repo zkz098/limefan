@@ -76,6 +76,17 @@ pub enum UiCommand {
     DeleteCustomSensor {
         name: String,
     },
+    SetSensorHidden {
+        id: String,
+        hidden: bool,
+    },
+    ApplyOnboardingConfig {
+        config: limefan_config::LimefanConfig,
+    },
+    ImportFancontrol {
+        path: String,
+        profile_name: String,
+    },
     SaveRules {
         rules: Vec<limefan_config::AutoProfileRule>,
     },
@@ -278,6 +289,32 @@ fn apply(
             config.custom_sensors.retain(|s| s.name != *name);
             let toml = limefan_config::to_toml_string(config).unwrap_or_default();
             client.apply_config(&toml)?;
+            *dirty = true;
+            Ok(())
+        }
+        UiCommand::SetSensorHidden { id, hidden } => {
+            config.set_sensor_hidden(id, *hidden);
+            let toml = limefan_config::to_toml_string(config).unwrap_or_default();
+            client.apply_config(&toml)?;
+            *dirty = true;
+            Ok(())
+        }
+        UiCommand::ApplyOnboardingConfig { config: new_cfg } => {
+            *config = new_cfg.clone();
+            let toml = limefan_config::to_toml_string(config).unwrap_or_default();
+            client.apply_config(&toml)?;
+            *dirty = true;
+            Ok(())
+        }
+        UiCommand::ImportFancontrol { path, profile_name } => {
+            let report =
+                limefan_config::import_fancontrol_file(std::path::Path::new(path)).map_err(|msg| {
+                    limefan_ipc::IpcError::Remote { kind: limefan_ipc::ErrorKind::Other, message: msg }
+                })?;
+            let toml = limefan_config::to_toml_string(&report.config).unwrap_or_default();
+            client.save_profile(profile_name, &toml)?;
+            client.load_profile(profile_name)?;
+            *config = report.config;
             *dirty = true;
             Ok(())
         }

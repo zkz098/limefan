@@ -150,12 +150,13 @@ pub fn calibration_role_notice(result: &CalibrationResultPayload) -> Option<Noti
     }
 }
 
-/// 绑定水泵/应急/自定义传感器/场景规则相关 UI 回调。
+/// 绑定水泵/应急/自定义传感器/场景规则/隐藏传感器/首次引导向导相关 UI 回调。
 pub fn wire_feature_callbacks(
     window: &MainWindow,
     tray: &TrayIcon,
     bridge: &Bridge,
     rules_cache: Arc<Mutex<Vec<AutoProfileRule>>>,
+    snapshot_cache: Arc<Mutex<Option<limefan_engine::Snapshot>>>,
 ) {
     let b = bridge.clone();
     window.on_emergency_toggled(move |active| b.send(UiCommand::SetEmergencyMode { active }));
@@ -210,6 +211,38 @@ pub fn wire_feature_callbacks(
             guard.retain(|r| r.name != name.as_str());
             b.send(UiCommand::SaveRules { rules: guard.clone() });
         }
+    });
+
+    let b = bridge.clone();
+    window.on_sensor_hidden_toggled(move |id, hidden| {
+        b.send(UiCommand::SetSensorHidden { id: id.to_string(), hidden });
+    });
+
+    let b = bridge.clone();
+    let w = window.as_weak();
+    let snaps = snapshot_cache;
+    window.on_onboarding_apply_requested(move |include_gpu, hide_suspect| {
+        let maybe_snap = snaps.lock().ok().and_then(|g| g.clone());
+        if let Some(snap) = maybe_snap {
+            let cfg = crate::onboarding::build_onboarding_config(&snap, include_gpu, hide_suspect);
+            b.send(UiCommand::ApplyOnboardingConfig { config: cfg });
+        } else {
+            push_danger_notice(&w, "尚未收到硬件快照，请等待引擎连接后再试。".into());
+        }
+    });
+
+    let b = bridge.clone();
+    let w = window.as_weak();
+    window.on_onboarding_import_fancontrol_requested(move |path| {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            push_danger_notice(&w, "请输入 FanControl userConfig.json 的完整路径。".into());
+            return;
+        }
+        b.send(UiCommand::ImportFancontrol {
+            path: trimmed.to_string(),
+            profile_name: "fancontrol".to_string(),
+        });
     });
 }
 

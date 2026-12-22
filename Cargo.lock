@@ -2812,6 +2812,7 @@ name = "limefan-backend-native"
 version = "0.1.0"
 dependencies = [
  "libloading 0.9.1",
+ "limefan-backend-pawnio",
  "limefan-core",
  "limefan-engine",
  "thiserror 2.0.21",
@@ -2857,6 +2858,7 @@ dependencies = [
  "limefan-core",
  "proptest",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "toml",

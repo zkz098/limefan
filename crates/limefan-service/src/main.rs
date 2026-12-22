@@ -403,9 +403,18 @@ fn open_backend(
             logger.info(format!("使用纯 Rust 后端：{}", pawnio.chip().unwrap_or("（未知芯片）")));
             let mut native = limefan_backend_native::NativeSensorsHardware::new();
             let mut backends: Vec<Box<dyn Hardware>> = vec![Box::new(pawnio)];
-            if native.open().is_ok() && !native.sensors().is_empty() {
-                logger.info(format!("已挂载原生传感器：{} 个", native.sensors().len()));
-                backends.push(Box::new(native));
+            if native.open().is_ok() {
+                for warning in native.warnings() {
+                    logger.warn(format!("原生传感器：{warning}"));
+                }
+                if !native.sensors().is_empty() || !native.controls().is_empty() {
+                    logger.info(format!(
+                        "已挂载原生后端：{} 个传感器，{} 个控制点",
+                        native.sensors().len(),
+                        native.controls().len()
+                    ));
+                    backends.push(Box::new(native));
+                }
             }
             let composite = limefan_engine::CompositeHardware::new("PawnIO + Native", backends);
             Ok((Box::new(composite), None))

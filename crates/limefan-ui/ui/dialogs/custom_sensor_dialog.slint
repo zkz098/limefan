@@ -148,7 +148,7 @@ export component CustomSensorDialog inherits Rectangle {
                             padding: 6px;
                             spacing: 4px;
                             for s in root.sensors : Rectangle {
-                                visible: s.kind == "temperature";
+                                visible: s.kind == "temperature" && !s.hidden && !s.suspect;
                                 height: self.visible ? 32px : 0px;
                                 border-radius: Theme.radius_control;
                                 background: root.source_id == s.id ? Theme.accent_soft : transparent;

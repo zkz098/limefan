@@ -42,6 +42,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let _ = tray.show();
 
     let rules_cache = Arc::new(Mutex::new(Vec::new()));
+    let snapshot_cache = Arc::new(Mutex::new(None));
     let bridge = Bridge::spawn(
         limefan_ipc::PipeName::new(CTL_PIPE).expect("管道名"),
         Duration::from_secs(2),
@@ -49,9 +50,13 @@ fn main() -> Result<(), slint::PlatformError> {
             let window = window.as_weak();
             let tray = tray.as_weak();
             let rules_cache = Arc::clone(&rules_cache);
+            let snapshot_cache = Arc::clone(&snapshot_cache);
             move |update| {
                 if let Ok(mut guard) = rules_cache.lock() {
                     *guard = update.rules.clone();
+                }
+                if let Ok(mut guard) = snapshot_cache.lock() {
+                    *guard = Some(update.snapshot.clone());
                 }
                 let window = window.clone();
                 let tray = tray.clone();
@@ -84,7 +89,7 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_control_callbacks(&window, &bridge);
     wire_curve_callbacks(&window, &bridge);
     wire_settings_callbacks(&window, &bridge);
-    actions::wire_feature_callbacks(&window, &tray, &bridge, rules_cache);
+    actions::wire_feature_callbacks(&window, &tray, &bridge, rules_cache, snapshot_cache);
     wire_tray_callbacks(&window, &tray, &bridge);
 
     window.show()?;
@@ -539,6 +544,7 @@ struct UiState {
     all_sensors: Vec<SensorRow>,
     last_curves: Vec<limefan_ui::ui::CurveRow>,
     last_calibration_notice: Option<Notice>,
+    onboarding_prompted: bool,
 }
 
 /// 曲线编辑器正在编辑的点集。
@@ -644,10 +650,17 @@ fn apply_update(window: &MainWindow, update: &Update, state: &mut UiState) {
     window.set_controls(ModelRc::new(VecModel::from(controls)));
 
     let all_sensors = view_model::sensor_rows(&update.snapshot, &update.config, &[]);
+    window.set_hidden_sensor_count(view_model::hidden_or_suspect_count(&all_sensors));
     state.all_sensors = all_sensors.clone();
     let query = window.get_sensor_search().to_string();
     let filtered_sensors = view_model::filter_sensor_rows(all_sensors, &query);
     window.set_sensors(ModelRc::new(VecModel::from(filtered_sensors)));
+
+    window.set_onboarding_summary(limefan_ui::onboarding::summarize_onboarding(&update.snapshot));
+    if !state.onboarding_prompted && update.config.controls.is_empty() && update.config.curves.is_empty() {
+        state.onboarding_prompted = true;
+        window.set_show_onboarding_wizard(true);
+    }
 
     let curves = view_model::curve_rows(&update.config, &update.snapshot);
     state.last_curves = curves.clone();

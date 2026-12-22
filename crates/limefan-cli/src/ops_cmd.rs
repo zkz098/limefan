@@ -295,11 +295,46 @@ pub(crate) fn profile(store: &ProfileStore, command: ProfileCommand) -> AnyResul
             Ok(())
         }
         ProfileCommand::Show { name } => show(store, &ConfigSource { path: None, profile: name }),
+        ProfileCommand::ImportFancontrol { path, name, activate, force } => {
+            import_fancontrol_profile(store, &path, &name, activate, force)
+        }
         ProfileCommand::Path => {
             println!("{}", store.root().display());
             Ok(())
         }
     }
+}
+
+fn import_fancontrol_profile(
+    store: &ProfileStore,
+    path: &std::path::Path,
+    name: &str,
+    activate: bool,
+    force: bool,
+) -> AnyResult {
+    if !force && store.list()?.iter().any(|p| p.name == name) {
+        return Err(format!("配置档 `{name}` 已存在；加 --force 覆盖或用 --name 指定新名字").into());
+    }
+    let report = limefan_config::import_fancontrol_file(path)?;
+    let saved = store.save(name, &report.config)?;
+    if activate {
+        store.set_current(Some(name))?;
+    }
+    println!(
+        "已导入 FanControl 配置到 {}（{} 条曲线，{} 个控制点，{} 个自定义传感器，{} 条传感器覆写）",
+        saved.display(),
+        report.imported_curves,
+        report.imported_controls,
+        report.imported_custom_sensors,
+        report.imported_overrides
+    );
+    for warning in &report.warnings {
+        eprintln!("警告：{warning}");
+    }
+    if activate {
+        println!("已切换当前配置档为 `{name}`");
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------- 配置来源解析

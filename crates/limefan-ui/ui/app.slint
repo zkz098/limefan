@@ -4,7 +4,8 @@
 import { Theme, ColorModePref } from "theme.slint";
 import { CurvePoint } from "types.slint";
 import {
-    AutoRuleRow, CalibrationBanner, ControlRow, CurveRow, CustomSensorRow, Notice, ProfileRow, SensorRow,
+    AutoRuleRow, CalibrationBanner, ControlRow, CurveRow, CustomSensorRow, Notice, OnboardingSummary,
+    ProfileRow, SensorRow,
 } from "types.slint";
 import { RiIcon, PrimaryButton, SecondaryButton, DangerButton, IconButton, NavItem, Badge, Card, StatPill } from "components.slint";
 import { ControlsPage } from "pages/controls_page.slint";
@@ -13,10 +14,11 @@ import { SensorsPage } from "pages/sensors_page.slint";
 import { SettingsPage } from "pages/settings_page.slint";
 import { NewCurveDialog } from "dialogs/new_curve_dialog.slint";
 import { CustomSensorDialog } from "dialogs/custom_sensor_dialog.slint";
+import { OnboardingWizard } from "dialogs/onboarding_wizard.slint";
 
 export {
-    Theme, ColorModePref, CurvePoint, ControlRow, SensorRow, CustomSensorRow, CurveRow, Notice, ProfileRow,
-    AutoRuleRow, CalibrationBanner,
+    Theme, ColorModePref, CurvePoint, ControlRow, SensorRow, CustomSensorRow, CurveRow, Notice,
+    OnboardingSummary, ProfileRow, AutoRuleRow, CalibrationBanner,
 }
 
 /// 系统托盘图标与右键菜单。
@@ -98,8 +100,11 @@ export component MainWindow inherits Window {
     in-out property <bool> minimize_to_tray: true;
     in-out property <string> language: "zh-CN";
     in-out property <string> sensor_search: "";
+    in-out property <int> hidden_sensor_count: 0;
     in-out property <bool> show_new_curve_dialog: false;
     in-out property <bool> show_custom_sensor_dialog: false;
+    in-out property <bool> show_onboarding_wizard: false;
+    in-out property <OnboardingSummary> onboarding_summary;
 
     // ---- 安装版自更新状态 ----
     in-out property <string> app_version: "";
@@ -130,9 +135,12 @@ export component MainWindow inherits Window {
     callback editor_resized(length, length);
 
     callback sensor_search_changed(string);
+    callback sensor_hidden_toggled(string, bool);
     callback custom_sensor_created(string, string, string, string);
     callback custom_sensor_deleted(string);
     callback emergency_toggled(bool);
+    callback onboarding_apply_requested(bool, bool);
+    callback onboarding_import_fancontrol_requested(string);
 
     callback calibration_requested(string, bool);
     callback calibration_cancelled();
@@ -378,6 +386,12 @@ export component MainWindow inherits Window {
                         clicked => { root.emergency_toggled(true); }
                     }
 
+                    if root.connected : SecondaryButton {
+                        text: @tr("引导向导");
+                        icon: @image-url("assets/icons/shield-check-line.svg");
+                        clicked => { root.show_onboarding_wizard = true; }
+                    }
+
                     IconButton {
                         icon: @image-url("assets/icons/refresh-line.svg");
                         clicked => { root.refresh(); }
@@ -454,8 +468,10 @@ export component MainWindow inherits Window {
                     sensors: root.sensors;
                     custom_sensors: root.custom_sensors;
                     search_text <=> root.sensor_search;
+                    hidden_count: root.hidden_sensor_count;
                     add_custom_sensor_requested => { root.show_custom_sensor_dialog = true; }
                     delete_custom_sensor_requested(name) => { root.custom_sensor_deleted(name); }
+                    toggle_sensor_hidden_requested(id, hidden) => { root.sensor_hidden_toggled(id, hidden); }
                 }
 
                 if root.page == 3 : SettingsPage {
@@ -512,6 +528,19 @@ export component MainWindow inherits Window {
         open <=> root.show_custom_sensor_dialog;
         sensors: root.sensors;
         created(name, kind, source, param) => { root.custom_sensor_created(name, kind, source, param); }
+    }
+
+    // ---- 模态：首次硬件引导向导 ----
+    OnboardingWizard {
+        width: 100%;
+        height: 100%;
+        open <=> root.show_onboarding_wizard;
+        connected: root.connected;
+        backend: root.backend;
+        summary: root.onboarding_summary;
+        apply_recommended_requested(gpu, hide) => { root.onboarding_apply_requested(gpu, hide); }
+        import_fancontrol_requested(path) => { root.onboarding_import_fancontrol_requested(path); }
+        calibrate_first_requested(id) => { root.calibration_requested(id, true); }
     }
 
     // 监听传感器搜索框变化并通知 Rust 侧过滤

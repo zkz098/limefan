@@ -122,33 +122,55 @@ pub fn sensor_rows(
     };
     let mut rows = Vec::new();
     for (id, value) in &snapshot.temps {
+        let name = name_of(id);
+        let suspect =
+            limefan_config::classify_sensor_suspect(id, &name, limefan_core::SensorKind::Temperature, *value);
         rows.push(SensorRow {
             id: id.clone().into(),
-            name: name_of(id).into(),
+            name: config.display_name(id, &name).into(),
             value: format_reading(*value, "°C", 1).into(),
             kind: "temperature".into(),
             used: used.contains(id.as_str()),
+            hidden: config.is_hidden(id),
+            suspect: suspect.is_some(),
+            suspect_reason: suspect.map_or("", limefan_config::SuspectReason::label).into(),
         });
     }
     for (id, value) in &snapshot.rpms {
+        let name = name_of(id);
+        let suspect =
+            limefan_config::classify_sensor_suspect(id, &name, limefan_core::SensorKind::Rpm, *value);
         rows.push(SensorRow {
             id: id.clone().into(),
-            name: name_of(id).into(),
+            name: config.display_name(id, &name).into(),
             value: format_reading(*value, "rpm", 0).into(),
             kind: "rpm".into(),
             used: false,
+            hidden: config.is_hidden(id),
+            suspect: suspect.is_some(),
+            suspect_reason: suspect.map_or("", limefan_config::SuspectReason::label).into(),
         });
     }
     for control in &snapshot.controls {
+        let name = name_of(&control.id);
         rows.push(SensorRow {
             id: control.id.clone().into(),
-            name: name_of(&control.id).into(),
+            name: config.display_name(&control.id, &name).into(),
             value: format_reading(control.hardware_percent, "%", 1).into(),
             kind: "control".into(),
             used: false,
+            hidden: config.is_hidden(&control.id),
+            suspect: false,
+            suspect_reason: "".into(),
         });
     }
     rows
+}
+
+/// 统计被隐藏或自动识别为疑似无效的传感器数量。
+#[must_use]
+pub fn hidden_or_suspect_count(rows: &[SensorRow]) -> i32 {
+    rows.iter().filter(|r| r.hidden || r.suspect).count() as i32
 }
 
 /// 曲线用到了哪些传感器 id（高亮用）。
