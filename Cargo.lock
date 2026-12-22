@@ -2787,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-backend-hwmon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "limefan-core",
  "limefan-engine",
@@ -2797,7 +2797,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-backend-lhm"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "limefan-config",
  "limefan-core",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-backend-native"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libloading 0.9.1",
  "limefan-backend-pawnio",
@@ -2821,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-backend-pawnio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libloading 0.9.1",
  "limefan-core",
@@ -2835,7 +2835,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "limefan-backend-hwmon",
@@ -2853,7 +2853,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "limefan-core",
  "proptest",
@@ -2867,7 +2867,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "serde",
@@ -2876,7 +2876,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-ctl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "limefan-config",
@@ -2892,7 +2892,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "limefan-config",
  "limefan-core",
@@ -2902,7 +2902,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-ipc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "interprocess",
  "proptest",
@@ -2913,7 +2913,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-service"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "libc",
@@ -2934,7 +2934,7 @@ dependencies = [
 
 [[package]]
 name = "limefan-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "limefan-config",
  "limefan-core",
