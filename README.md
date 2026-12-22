@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="crates/limefan-ui/ui/assets/logo.svg" width="128" height="128" alt="limefan logo" />
+
 # limefan
 
 **Open-source fan control for Windows — written in Rust + Slint with a non-elevated UI and a privileged service.**

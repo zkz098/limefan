@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Lime family rounded-square badge (matching limedl bottom-right badge) -->
+  <rect x="56" y="56" width="912" height="912" rx="188" fill="#305E1C" />
+  <rect x="92" y="92" width="840" height="840" rx="152" fill="#C3DB6E" />
+
+  <!-- PC fan corner mounting holes -->
+  <g fill="#9CC342">
+    <circle cx="196" cy="196" r="28" />
+    <circle cx="828" cy="196" r="28" />
+    <circle cx="196" cy="828" r="28" />
+    <circle cx="828" cy="828" r="28" />
+  </g>
+
+  <!-- Recessed circular fan shroud -->
+  <circle cx="512" cy="512" r="348" fill="#9CC342" />
+
+  <!-- 4-blade swept cooling fan rotor -->
+  <g fill="#FFFFFF">
+    <path d="M 495.6 435.6 C 486.5 340.9, 526.6 249.9, 590.3 240.8 C 679.4 229.9, 770.4 297.2, 779.5 384.6 C 785.0 431.9, 726.8 470.1, 579.3 477.4 C 552.0 461.0, 522.9 446.5, 495.6 435.6 Z" />
+    <path d="M 495.6 435.6 C 486.5 340.9, 526.6 249.9, 590.3 240.8 C 679.4 229.9, 770.4 297.2, 779.5 384.6 C 785.0 431.9, 726.8 470.1, 579.3 477.4 C 552.0 461.0, 522.9 446.5, 495.6 435.6 Z" transform="rotate(90 512 512)" />
+    <path d="M 495.6 435.6 C 486.5 340.9, 526.6 249.9, 590.3 240.8 C 679.4 229.9, 770.4 297.2, 779.5 384.6 C 785.0 431.9, 726.8 470.1, 579.3 477.4 C 552.0 461.0, 522.9 446.5, 495.6 435.6 Z" transform="rotate(180 512 512)" />
+    <path d="M 495.6 435.6 C 486.5 340.9, 526.6 249.9, 590.3 240.8 C 679.4 229.9, 770.4 297.2, 779.5 384.6 C 785.0 431.9, 726.8 470.1, 579.3 477.4 C 552.0 461.0, 522.9 446.5, 495.6 435.6 Z" transform="rotate(270 512 512)" />
+    <circle cx="512" cy="512" r="92" />
+  </g>
+
+  <!-- Center rotor hub cap -->
+  <circle cx="512" cy="512" r="40" fill="#305E1C" />
+</svg>

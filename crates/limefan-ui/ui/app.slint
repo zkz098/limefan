@@ -30,7 +30,7 @@ export component TrayIcon inherits SystemTrayIcon {
     callback emergency_toggled(bool);
     callback quit_requested();
 
-    icon: @image-url("assets/icons/windy-fill.svg");
+    icon: @image-url("assets/logo.svg");
     title: root.status_tooltip;
 
     Menu {
@@ -56,7 +56,7 @@ export component TrayIcon inherits SystemTrayIcon {
 
 export component MainWindow inherits Window {
     title: @tr("limefan · 风扇控制");
-    icon: @image-url("assets/icons/windy-fill.svg");
+    icon: @image-url("assets/logo.svg");
     preferred-width: 1080px;
     preferred-height: 700px;
     min-width: 820px;
@@ -188,17 +188,11 @@ export component MainWindow inherits Window {
                     padding-bottom: 8px;
                     alignment: start;
 
-                    Rectangle {
-                        width: 32px;
-                        height: 32px;
-                        border-radius: 8px;
-                        background: Theme.accent;
-
-                        RiIcon {
-                            icon_source: @image-url("assets/icons/windy-fill.svg");
-                            icon_size: 18px;
-                            icon_color: Theme.text_on_accent;
-                        }
+                    Image {
+                        width: 34px;
+                        height: 34px;
+                        source: @image-url("assets/logo.svg");
+                        image-fit: contain;
                     }
 
                     VerticalLayout {
