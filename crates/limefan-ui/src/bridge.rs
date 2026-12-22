@@ -176,7 +176,9 @@ fn worker(
         // 2) 收命令（不阻塞：处理完就回去拉快照）
         while let Ok(command) = receiver.try_recv() {
             let Some(active) = client.as_mut() else {
-                on_error("引擎没在跑，命令没发出去".to_string());
+                if !matches!(command, UiCommand::Refresh) {
+                    on_error("引擎没在跑，命令没发出去".to_string());
+                }
                 continue;
             };
             match apply(active, &command, &mut config, &mut dirty) {

@@ -744,13 +744,18 @@ fn spawn_temporary_engine() -> Result<u32, String> {
             executable.display()
         ));
     }
-    let child = std::process::Command::new(&executable)
-        .arg("--daemon")
+    let mut cmd = std::process::Command::new(&executable);
+    cmd.arg("--daemon")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|error| error.to_string())?;
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = cmd.spawn().map_err(|error| error.to_string())?;
     Ok(child.id())
 }
 

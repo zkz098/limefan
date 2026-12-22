@@ -219,8 +219,15 @@ pub fn describe_expected_executable() -> String {
 }
 
 fn run(program: &str, args: &[String]) -> Result<String, String> {
-    let output =
-        Command::new(program).args(args).output().map_err(|error| format!("跑 {program} 失败：{error}"))?;
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().map_err(|error| format!("跑 {program} 失败：{error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if output.status.success() {

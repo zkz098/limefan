@@ -18,6 +18,8 @@
 //! 刻意**不**自己实现任何控制逻辑：那些全在 `limefan-engine` 里，而且都在 Linux
 //! 上测过。这个二进制只负责"把它装到一个常驻进程里"。
 
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -322,6 +324,12 @@ fn spawn_watchdog(cli: &Cli, logger: &Logger) -> Option<std::process::Child> {
         command.arg("--sidecar-pipe").arg(&cli.sidecar_pipe);
     }
     command.stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     match command.spawn() {
         Ok(child) => {
             logger.info(format!("看门狗已启动（pid {}）", child.id()));

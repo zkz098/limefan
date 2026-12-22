@@ -356,7 +356,18 @@ where
         .to_string()
         .to_ns_name::<GenericNamespaced>()
         .map_err(|source| IpcError::Connect { pipe: pipe.to_string(), source })?;
-    let listener = match ListenerOptions::new().name(name).create_sync() {
+    let options = ListenerOptions::new().name(name);
+    #[cfg(windows)]
+    let options = match apply_windows_pipe_dacl(options) {
+        Ok(options) => options,
+        Err(error) => {
+            if let Some(ready) = ready {
+                let _ = ready.send(Err(error.to_string()));
+            }
+            return Err(error);
+        }
+    };
+    let listener = match options.create_sync() {
         Ok(listener) => listener,
         Err(source) => {
             let error = IpcError::Connect { pipe: pipe.to_string(), source };
@@ -417,6 +428,26 @@ where
         std::thread::sleep(Duration::from_millis(5));
     }
     Ok(())
+}
+
+/// 为 Windows 命名管道设置显式 DACL，使高权限服务（计划任务 `/RL HIGHEST` 或
+/// SCM `LocalSystem`）创建的管道允许同机非提权 UI / CLI 读写连接。
+///
+/// SDDL 说明：
+/// * `SY`（SYSTEM）：完全控制（`GA`）
+/// * `BA`（Administrators）：完全控制（`GA`）
+/// * `AU`（Authenticated Users）：读写（`GRGW`），允许非提权用户进程连接；
+///   `interprocess` 同时默认开启 `PIPE_REJECT_REMOTE_CLIENTS` 拒绝远程网络客户端。
+#[cfg(windows)]
+fn apply_windows_pipe_dacl(options: ListenerOptions<'_>) -> Result<ListenerOptions<'_>, IpcError> {
+    use interprocess::os::windows::local_socket::ListenerOptionsExt as _;
+    use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+
+    const PIPE_SDDL: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+    let sddl = widestring::U16CString::from_str(PIPE_SDDL)
+        .map_err(|error| IpcError::Io(io::Error::new(io::ErrorKind::InvalidInput, error)))?;
+    let sd = SecurityDescriptor::deserialize(sddl.as_ucstr()).map_err(IpcError::Io)?;
+    Ok(options.security_descriptor(sd))
 }
 
 /// 给一条连接设读超时，好让连接线程能周期性地看到 `stop`。

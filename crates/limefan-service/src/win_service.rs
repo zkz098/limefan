@@ -169,8 +169,15 @@ pub fn is_installed(def: &WindowsServiceDefinition) -> bool {
 }
 
 fn run_sc(args: &[String]) -> Result<String, String> {
-    let output =
-        Command::new("sc.exe").args(args).output().map_err(|error| format!("无法执行 sc.exe：{error}"))?;
+    let mut cmd = Command::new("sc.exe");
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().map_err(|error| format!("无法执行 sc.exe：{error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if output.status.success() {
