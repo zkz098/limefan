@@ -205,6 +205,22 @@ fn run_daemon(cli: Cli) -> AnyResult {
     };
 
     let logger = open_logger(&cli, &store)?;
+    if let Err(error) = run_daemon_with_logger(&cli, store, &lock, ctl_pipe, sidecar_pipe, tick, &logger) {
+        logger.error(format!("limefan-service 启动或运行失败：{error}"));
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn run_daemon_with_logger(
+    cli: &Cli,
+    store: ProfileStore,
+    lock: &EngineLock,
+    ctl_pipe: PipeName,
+    sidecar_pipe: PipeName,
+    tick: Duration,
+    logger: &Logger,
+) -> AnyResult {
     logger.info(format!(
         "limefan-service 启动：后端 {:?}，控制面 {}，配置目录 {}",
         cli.backend,
@@ -218,12 +234,12 @@ fn run_daemon(cli: Cli) -> AnyResult {
     }
 
     // ---- 2) 配置 ----
-    let config = load_config(&store, cli.profile.as_deref())?;
+    let config = load_config(&store, cli.profile.as_deref(), logger)?;
 
     // ---- 3) 后端 + 引擎 + 监督者 ----
     // `auto` 先解析成具体后端，并把理由写进日志（用户应当知道"为什么它选了 LHM"）
-    let backend = resolve_backend(cli.backend, &logger);
-    let (hardware, supervisor) = open_backend(backend, &cli, &config, &sidecar_pipe, &logger)?;
+    let backend = resolve_backend(cli.backend, logger);
+    let (hardware, supervisor) = open_backend(backend, cli, &config, &sidecar_pipe, logger)?;
 
     // 只读模式：包一层 DryRunHardware。所有后端都必须先在这个模式下跑通。
     let hardware: Box<dyn Hardware> = if cli.read_only {
@@ -257,7 +273,7 @@ fn run_daemon(cli: Cli) -> AnyResult {
     // 拉起看门狗子进程：它守着引擎互斥体，我们被**硬杀**时由它交还固件。
     // 子进程不会被父进程的死带走（Windows 默认不是 job object），所以这一条
     // 是唯一挡得住 TerminateProcess 的机制。
-    let watchdog = spawn_watchdog(&cli, &logger);
+    let watchdog = spawn_watchdog(cli, logger);
 
     service.wait();
     systemd::notify_stopping();
@@ -265,7 +281,7 @@ fn run_daemon(cli: Cli) -> AnyResult {
     // 走到这里说明我们是正常收摊（风扇已经交还）。先在锁里留个"干净"标记，
     // 看门狗看到它就会自己退出，不会白交还一遍。
     lock.mark_clean_shutdown();
-    stop_watchdog(watchdog, &logger);
+    stop_watchdog(watchdog, logger);
 
     if let Some(supervisor) = service.supervisor_state() {
         logger.info(format!("监督者最终状态：{supervisor:?}"));
@@ -374,7 +390,7 @@ fn run_watchdog(cli: &Cli) -> AnyResult {
         None => ProfileStore::discover(),
     };
     let logger = open_logger(cli, &store)?;
-    let config = load_config(&store, cli.profile.as_deref())?;
+    let config = load_config(&store, cli.profile.as_deref(), &logger)?;
     logger.info(format!("看门狗启动：守着引擎互斥体（{}）", limefan_ctl::singleton::describe_location()));
 
     let mut watchdog = limefan_service::Watchdog::new(logger.clone());
@@ -540,19 +556,29 @@ fn describe_log(cli: &Cli, store: &ProfileStore) -> String {
     }
 }
 
-/// 读配置；配置档不存在时给一条能照着做的提示，而不是一句"找不到"。
+/// 读配置；首次运行还没有任何配置档时自动初始化一个空的 `default` 配置档
+/// （不接管任何风扇，便于 GUI 顺利连接并进入引导向导）。
 fn load_config(
     store: &ProfileStore,
     profile: Option<&str>,
+    logger: &Logger,
 ) -> Result<LimefanConfig, Box<dyn std::error::Error>> {
     let name = match profile {
         Some(name) => name.to_string(),
-        None => store.current()?.ok_or_else(|| {
-            format!(
-                "还没有当前配置档（{}）。先跑 `limefan profile init`，或用 `--profile NAME` 指定一个。",
-                store.root().display()
-            )
-        })?,
+        None => match store.current()? {
+            Some(current) => current,
+            None => {
+                let default_name = "default";
+                let empty = LimefanConfig::empty();
+                store.save(default_name, &empty)?;
+                store.set_current(Some(default_name))?;
+                logger.info(format!(
+                    "首次启动：在 {} 自动创建默认空配置档 `{default_name}`（不会接管任何风扇）",
+                    store.root().display()
+                ));
+                return Ok(empty);
+            }
+        },
     };
     let path = store.profile_path(&name)?;
     if !path.exists() {

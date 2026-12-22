@@ -7,6 +7,8 @@
 //! 3. 每次拉到新快照就 `invoke_from_event_loop` 回填模型；
 //! 4. 所有用户操作通过 `Bridge` 发给引擎，曲线点位拖拽即时重绘 `curve_path`。
 
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
