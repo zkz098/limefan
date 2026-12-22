@@ -1,0 +1,11 @@
+[test-groups]
+engine-lock = { max-threads = 1 }
+
+# 以下测试都会获取全局引擎互斥锁（EngineLock），在 nextest 并发执行时必须串行化。
+[[profile.default.overrides]]
+filter = '''
+    (package(limefan-cli) & test(/^engine_routing_end_to_end$/))
+  | (package(limefan-ctl) & test(/^singleton::tests::the_engine_lock_/))
+  | (package(limefan-service) & test(/^watchdog::tests::/))
+'''
+test-group = "engine-lock"

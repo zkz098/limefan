@@ -12,19 +12,29 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// 找同目录下的另一个可执行文件。
+/// 找同 profile 输出目录下的可执行文件。
 ///
-/// 集成测试的可执行文件在 `target/<profile>/deps/` 下，所以上一级就是我们要找的地方。
-/// （`CARGO_BIN_EXE_*` 只对同一个 package 里的 bin 生效，而 service 在另一个 crate。）
+/// `limefan` 是本 package 的 bin，Cargo 通过 `CARGO_BIN_EXE_limefan` 给出准确路径
+/// （兼容旧的 `deps/` 布局以及新版 Cargo 的 `build/<pkg>/<hash>/out/` 布局）；
+/// 同 workspace 的其他 bin（如 `limefan-service`）则位于其同级输出目录下。
 fn sibling_binary(name: &str) -> PathBuf {
-    let mut dir = std::env::current_exe().expect("测试可执行文件路径");
-    dir.pop(); // deps
-    if dir.ends_with("deps") {
-        dir.pop();
+    let limefan_exe = Path::new(env!("CARGO_BIN_EXE_limefan"));
+    if name == "limefan" {
+        return limefan_exe.to_path_buf();
     }
-    let candidate = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    assert!(candidate.is_file(), "找不到 {name}（试过 {}）—— 先 `cargo build`", candidate.display());
-    candidate
+    let file_name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let mut last_dir = limefan_exe.parent().expect("limefan 可执行文件应有父目录");
+    for dir in limefan_exe.ancestors().skip(1) {
+        last_dir = dir;
+        let candidate = dir.join(&file_name);
+        if candidate.is_file() {
+            return candidate;
+        }
+        if dir.join("build").is_dir() || dir.join("deps").is_dir() {
+            break;
+        }
+    }
+    panic!("找不到 {name}（试过 {}）—— 先 `cargo build`", last_dir.join(&file_name).display());
 }
 
 struct Harness {
