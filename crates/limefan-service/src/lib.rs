@@ -22,11 +22,15 @@ pub mod log;
 pub mod rules_watcher;
 pub mod signal;
 pub mod supervisor;
+pub mod systemd;
 pub mod task;
 pub mod watchdog;
+pub mod win_service;
 
 pub use daemon::{DEFAULT_TICK, Service, ServiceOptions};
 pub use log::{Level, LogFile, Logger, format_timestamp};
 pub use supervisor::{ChildProcess, RestartPolicy, SpawnFn, Supervisor, SupervisorEvent, SupervisorState};
+pub use systemd::SystemdUnitDefinition;
 pub use task::{TaskDefinition, format_delay, install, is_installed, is_supported, uninstall};
 pub use watchdog::{Watchdog, WatchdogExit};
+pub use win_service::WindowsServiceDefinition;

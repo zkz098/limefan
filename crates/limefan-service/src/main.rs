@@ -28,7 +28,9 @@ use limefan_config::{LimefanConfig, ProfileStore};
 use limefan_ctl::{CTL_PIPE, EngineLock, LockError, LockOutcome};
 use limefan_engine::{DryRunHardware, Engine, Hardware, MockHardware};
 use limefan_ipc::{DEFAULT_LHM_PIPE, PipeName};
-use limefan_service::{ChildProcess, Logger, Service, ServiceOptions, Supervisor, signal};
+use limefan_service::{
+    ChildProcess, Logger, Service, ServiceOptions, Supervisor, signal, systemd, win_service,
+};
 
 /// 默认日志文件名（放在配置目录下）。
 const LOG_FILE: &str = "service.log";
@@ -46,12 +48,16 @@ const LOG_KEEP: usize = 3;
                   CLI 与 UI 都是它的客户端。"
 )]
 struct Cli {
-    /// 以守护进程方式运行（无窗口、无交互）。计划任务用这个。
+    /// 以守护进程方式运行（无窗口、无交互）。计划任务 / systemd 用这个。
     #[arg(long)]
     daemon: bool,
 
-    /// 用哪个后端。
-    #[arg(long, default_value = "lhm")]
+    /// 以真正的 Windows 服务模式运行（由 Windows SCM 调度，接收 STOP/SHUTDOWN 控制事件）。
+    #[arg(long)]
+    windows_service: bool,
+
+    /// 用哪个后端（Linux 默认 `hwmon`，Windows 默认 `lhm`）。
+    #[arg(long, default_value_t = default_backend())]
     backend: Backend,
 
     /// 控制面管道名（CLI/UI 连它）。
@@ -117,6 +123,23 @@ enum Backend {
     Auto,
 }
 
+impl std::fmt::Display for Backend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            Self::Lhm => "lhm",
+            Self::Fake => "fake",
+            Self::Pawnio => "pawnio",
+            Self::Hwmon => "hwmon",
+            Self::Auto => "auto",
+        };
+        f.write_str(s)
+    }
+}
+
+const fn default_backend() -> Backend {
+    if cfg!(target_os = "linux") { Backend::Hwmon } else { Backend::Lhm }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
@@ -134,6 +157,18 @@ fn run(cli: Cli) -> AnyResult {
     if cli.watchdog {
         return run_watchdog(&cli);
     }
+    if cli.windows_service && !cli.dry_run {
+        let mut daemon_cli = cli;
+        daemon_cli.daemon = true;
+        return win_service::run_dispatcher(win_service::SERVICE_NAME, move || {
+            run_daemon(daemon_cli).map_err(|e| e.to_string())
+        })
+        .map_err(Into::into);
+    }
+    run_daemon(cli)
+}
+
+fn run_daemon(cli: Cli) -> AnyResult {
     let store = match &cli.config_dir {
         Some(dir) => ProfileStore::open(dir.clone()),
         None => ProfileStore::discover(),
@@ -143,29 +178,11 @@ fn run(cli: Cli) -> AnyResult {
     let tick = Duration::from_millis(cli.tick_ms.max(10));
 
     if cli.dry_run {
-        println!("将要：");
-        println!("  后端        {:?}", cli.backend);
-        println!("  控制面管道  {}", ctl_pipe.as_str());
-        if cli.backend == Backend::Lhm {
-            println!("  sidecar 管道 {}", sidecar_pipe.as_str());
-        }
-        println!("  配置目录    {}", store.root().display());
-        println!("  配置档      {}", cli.profile.as_deref().unwrap_or("（当前配置档）"));
-        println!("  控制环周期  {tick:?}");
-        println!("  只读模式    {}", if cli.read_only { "是" } else { "否" });
-        println!("  日志        {}", describe_log(&cli, &store));
-        println!(
-            "  退出条件    {}",
-            if cli.run_for == 0 {
-                "一直跑".to_string()
-            } else {
-                format!("跑满 {} 个 tick", cli.run_for)
-            }
-        );
+        print_dry_run(&cli, &ctl_pipe, &sidecar_pipe, &store, tick);
         return Ok(());
     }
     if !cli.daemon {
-        return Err("需要 --daemon（或用 --dry-run 先看看将要做什么）".into());
+        return Err("需要 --daemon 或 --windows-service（或用 --dry-run 先看看将要做什么）".into());
     }
 
     // ---- 1) 抢引擎互斥体 ----
@@ -225,10 +242,14 @@ fn run(cli: Cli) -> AnyResult {
     options.max_ticks = cli.run_for;
     let mut service = Service::new(engine, options, logger.clone(), supervisor);
 
-    // Ctrl+C / SIGTERM → 走正常收摊路径（交还固件），而不是被直接杀掉。
+    // Ctrl+C / SIGTERM / Windows SCM → 走正常收摊路径（交还固件），而不是被直接杀掉。
     signal::install(service.shutdown_handle());
+    if cli.windows_service {
+        win_service::attach_shutdown_handle(service.shutdown_handle());
+    }
 
     service.start(store)?;
+    systemd::notify_ready();
     logger.info(format!("引擎开始工作：{}", service.status_line()));
 
     // 拉起看门狗子进程：它守着引擎互斥体，我们被**硬杀**时由它交还固件。
@@ -237,6 +258,7 @@ fn run(cli: Cli) -> AnyResult {
     let watchdog = spawn_watchdog(&cli, &logger);
 
     service.wait();
+    systemd::notify_stopping();
 
     // 走到这里说明我们是正常收摊（风扇已经交还）。先在锁里留个"干净"标记，
     // 看门狗看到它就会自己退出，不会白交还一遍。
@@ -248,6 +270,31 @@ fn run(cli: Cli) -> AnyResult {
     }
     logger.info("limefan-service 退出");
     Ok(())
+}
+
+fn print_dry_run(
+    cli: &Cli,
+    ctl_pipe: &PipeName,
+    sidecar_pipe: &PipeName,
+    store: &ProfileStore,
+    tick: Duration,
+) {
+    println!("将要：");
+    println!("  运行模式    {}", if cli.windows_service { "Windows 服务 (SCM)" } else { "守护进程" });
+    println!("  后端        {:?}", cli.backend);
+    println!("  控制面管道  {}", ctl_pipe.as_str());
+    if cli.backend == Backend::Lhm {
+        println!("  sidecar 管道 {}", sidecar_pipe.as_str());
+    }
+    println!("  配置目录    {}", store.root().display());
+    println!("  配置档      {}", cli.profile.as_deref().unwrap_or("（当前配置档）"));
+    println!("  控制环周期  {tick:?}");
+    println!("  只读模式    {}", if cli.read_only { "是" } else { "否" });
+    println!("  日志        {}", describe_log(cli, store));
+    println!(
+        "  退出条件    {}",
+        if cli.run_for == 0 { "一直跑".to_string() } else { format!("跑满 {} 个 tick", cli.run_for) }
+    );
 }
 
 /// 拉起看门狗子进程。

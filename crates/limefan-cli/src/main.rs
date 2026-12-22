@@ -51,12 +51,14 @@ mod adopt_cmd;
 mod calibrate_cmd;
 mod hardware_cmd;
 mod ops_cmd;
+mod service_cmd;
 mod sim_cmd;
 
 pub(crate) use adopt_cmd::*;
 pub(crate) use calibrate_cmd::*;
 pub(crate) use hardware_cmd::*;
 pub(crate) use ops_cmd::*;
+pub(crate) use service_cmd::*;
 pub(crate) use sim_cmd::*;
 
 #[derive(Debug, Parser)]
@@ -181,27 +183,66 @@ enum Command {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ServiceMode {
+    /// 按当前操作系统自动选择（Windows 默认计划任务，Linux 默认 systemd）。
+    Auto,
+    /// Windows 计划任务（登录时最高权限启动）。
+    Task,
+    /// 真正的 Windows 服务（SCM / LocalSystem，无人登录即可运行）。
+    WinService,
+    /// Linux systemd 系统服务（含 Type=notify 与可选 udev 规则）。
+    Systemd,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum ServiceCommand {
-    /// 装成计划任务：登录时自动启动（最高权限，不再弹 UAC）。
+    /// 安装开机自启（Windows 计划任务 / Windows 服务 / Linux systemd）。
     Install {
+        /// 安装模式：auto / task / win-service / systemd。
+        #[arg(long, value_enum, default_value_t = ServiceMode::Auto)]
+        mode: ServiceMode,
         /// 服务可执行文件；省略则找与本程序同目录的 `limefan-service`。
         #[arg(long, value_name = "FILE")]
         executable: Option<PathBuf>,
-        /// 登录后延迟多少秒再启动（避开登录时各家驱动抢硬件的高峰）。
+        /// 计划任务登录后延迟多少秒再启动。
         #[arg(long, default_value_t = 30)]
         delay_seconds: u64,
+        /// 显式指定后端（例如 `auto` / `pawnio` / `lhm` / `hwmon`）。
+        #[arg(long)]
+        backend: Option<String>,
+        /// 显式指定服务配置目录（Linux systemd 默认 `/etc/limefan`）。
+        #[arg(long, value_name = "DIR")]
+        config_dir: Option<PathBuf>,
+        /// Linux systemd 模式下额外写入 `99-limefan-hwmon.rules` 授予指定用户组 PWM 写权限。
+        #[arg(long, value_name = "GROUP")]
+        udev_group: Option<String>,
         /// 只打印将要做什么，不改系统。
         #[arg(long)]
         dry_run: bool,
     },
-    /// 删掉计划任务。
+    /// 卸载开机自启 / 系统服务。
     Uninstall {
+        #[arg(long, value_enum, default_value_t = ServiceMode::Auto)]
+        mode: ServiceMode,
         #[arg(long)]
         dry_run: bool,
     },
-    /// 装了吗？
-    Status,
+    /// 启动系统服务（win-service / systemd）。
+    Start {
+        #[arg(long, value_enum, default_value_t = ServiceMode::Auto)]
+        mode: ServiceMode,
+    },
+    /// 停止系统服务（win-service / systemd）。
+    Stop {
+        #[arg(long, value_enum, default_value_t = ServiceMode::Auto)]
+        mode: ServiceMode,
+    },
+    /// 查看服务安装与运行状态。
+    Status {
+        #[arg(long, value_enum, default_value_t = ServiceMode::Auto)]
+        mode: ServiceMode,
+    },
 }
 
 #[derive(Debug, Subcommand)]

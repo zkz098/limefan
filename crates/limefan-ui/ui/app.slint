@@ -98,6 +98,7 @@ export component MainWindow inherits Window {
     in-out property <int> page: 0; // 0: 控制点, 1: 曲线, 2: 传感器, 3: 设置
     in-out property <bool> only_enabled: false;
     in-out property <bool> minimize_to_tray: true;
+    in-out property <bool> desktop_notifications: true;
     in-out property <string> language: "zh-CN";
     in-out property <string> sensor_search: "";
     in-out property <int> hidden_sensor_count: 0;
@@ -485,6 +486,7 @@ export component MainWindow inherits Window {
                     profiles: root.profiles;
                     auto_rules: root.auto_rules;
                     minimize_to_tray <=> root.minimize_to_tray;
+                    desktop_notifications <=> root.desktop_notifications;
                     language: root.language;
                     app_version: root.app_version;
                     update_busy: root.update_busy;

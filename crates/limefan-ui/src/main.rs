@@ -545,6 +545,7 @@ struct UiState {
     last_curves: Vec<limefan_ui::ui::CurveRow>,
     last_calibration_notice: Option<Notice>,
     onboarding_prompted: bool,
+    notifier: limefan_ui::notify::NotificationTracker,
 }
 
 /// 曲线编辑器正在编辑的点集。
@@ -645,6 +646,7 @@ fn apply_update(window: &MainWindow, update: &Update, state: &mut UiState) {
     if let Some(result) = &update.calibration_result {
         state.last_calibration_notice = actions::calibration_role_notice(result);
     }
+    state.notifier.process(update, window.get_desktop_notifications());
 
     let controls = view_model::control_rows(&update.config, &update.snapshot);
     window.set_controls(ModelRc::new(VecModel::from(controls)));
