@@ -5,7 +5,7 @@
 ;   iscc /DAppVersion=0.1.0 /DStagingDir=..\dist\staging installer\limefan.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.1.3"
+  #define AppVersion "0.1.4"
 #endif
 
 #ifndef StagingDir
