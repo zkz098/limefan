@@ -126,6 +126,10 @@ jobs:
               url  = "https://github.com/${{ github.repository }}/releases/download/v$ver/limefan-setup-$ver.exe"
             }
           } | ConvertTo-Json -Depth 4 | Set-Content -Path "dist/assets.json" -Encoding utf8NoBOM
+          sigilup sign `
+            --key "$env:SIGILUP_SIGNING_KEY" `
+            $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           sigilup manifest `
             --version $ver `
             --epoch $epoch `
@@ -133,11 +137,13 @@ jobs:
             --assets-json dist/assets.json `
             --out-file dist/latest.hsig.json `
             --key "$env:SIGILUP_SIGNING_KEY"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           sigilup guard `
             --pins crates/limefan-ui/sigilup-pins.json `
             --manifest dist/latest.hsig.json `
             --key "$env:SIGILUP_SIGNING_KEY" `
             $installer
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -146,6 +152,7 @@ jobs:
           path: |
             dist/limefan-*-x64.zip
             dist/limefan-setup-*.exe
+            dist/limefan-setup-*.exe.hsig
             dist/SHA256SUMS
             dist/latest.hsig.json
           if-no-files-found: ignore
@@ -158,5 +165,6 @@ jobs:
           files: |
             dist/limefan-*-x64.zip
             dist/limefan-setup-*.exe
+            dist/limefan-setup-*.exe.hsig
             dist/SHA256SUMS
             dist/latest.hsig.json
