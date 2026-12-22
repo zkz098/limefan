@@ -29,12 +29,14 @@ component CurveKindOption inherits Rectangle {
         padding-left: 12px;
         padding-right: 12px;
         spacing: 10px;
-        alignment: center;
 
-        RiIcon {
-            icon_source: root.icon;
-            icon_size: 16px;
-            icon_color: root.selected ? Theme.accent : Theme.text_muted;
+        VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: root.icon;
+                icon_size: 16px;
+                icon_color: root.selected ? Theme.accent : Theme.text_muted;
+            }
         }
 
         VerticalLayout {
@@ -55,10 +57,13 @@ component CurveKindOption inherits Rectangle {
             }
         }
 
-        if root.selected : RiIcon {
-            icon_source: @image-url("../assets/icons/check-line.svg");
-            icon_size: 16px;
-            icon_color: Theme.accent;
+        if root.selected : VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: @image-url("../assets/icons/check-line.svg");
+                icon_size: 16px;
+                icon_color: Theme.accent;
+            }
         }
     }
 }

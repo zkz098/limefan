@@ -26,7 +26,6 @@ export component SensorsPage inherits VerticalLayout {
     // 顶部搜索与分类过滤栏
     HorizontalLayout {
         spacing: 10px;
-        alignment: center;
 
         SearchField {
             horizontal-stretch: 1;
@@ -34,42 +33,60 @@ export component SensorsPage inherits VerticalLayout {
             placeholder: @tr("按名称或 ID 过滤传感器...");
         }
 
-        SecondaryButton {
-            text: @tr("全部");
-            active: root.kind_filter == "all";
-            clicked => { root.kind_filter = "all"; }
+        VerticalLayout {
+            alignment: center;
+            SecondaryButton {
+                text: @tr("全部");
+                active: root.kind_filter == "all";
+                clicked => { root.kind_filter = "all"; }
+            }
         }
-        SecondaryButton {
-            text: @tr("温度");
-            icon: @image-url("../assets/icons/temp-hot-line.svg");
-            active: root.kind_filter == "temperature";
-            clicked => { root.kind_filter = "temperature"; }
+        VerticalLayout {
+            alignment: center;
+            SecondaryButton {
+                text: @tr("温度");
+                icon: @image-url("../assets/icons/temp-hot-line.svg");
+                active: root.kind_filter == "temperature";
+                clicked => { root.kind_filter = "temperature"; }
+            }
         }
-        SecondaryButton {
-            text: @tr("转速");
-            icon: @image-url("../assets/icons/speed-up-line.svg");
-            active: root.kind_filter == "rpm";
-            clicked => { root.kind_filter = "rpm"; }
+        VerticalLayout {
+            alignment: center;
+            SecondaryButton {
+                text: @tr("转速");
+                icon: @image-url("../assets/icons/speed-up-line.svg");
+                active: root.kind_filter == "rpm";
+                clicked => { root.kind_filter = "rpm"; }
+            }
         }
-        SecondaryButton {
-            text: @tr("占空比");
-            icon: @image-url("../assets/icons/dashboard-3-line.svg");
-            active: root.kind_filter == "control";
-            clicked => { root.kind_filter = "control"; }
+        VerticalLayout {
+            alignment: center;
+            SecondaryButton {
+                text: @tr("占空比");
+                icon: @image-url("../assets/icons/dashboard-3-line.svg");
+                active: root.kind_filter == "control";
+                clicked => { root.kind_filter = "control"; }
+            }
         }
 
-        SecondaryButton {
-            text: root.show_hidden
-                ? ("隐藏无效 (" + root.hidden_count + ")")
-                : ("显示隐藏 (" + root.hidden_count + ")");
-            active: root.show_hidden;
-            clicked => { root.show_hidden = !root.show_hidden; }
+        VerticalLayout {
+            alignment: center;
+            SecondaryButton {
+                text: root.show_hidden
+                    ? ("隐藏无效 (" + root.hidden_count + ")")
+                    : ("显示隐藏 (" + root.hidden_count + ")");
+                active: root.show_hidden;
+                clicked => { root.show_hidden = !root.show_hidden; }
+            }
         }
 
-        if root.connected : PrimaryButton {
-            text: @tr("新建派生传感器");
-            icon: @image-url("../assets/icons/add-line.svg");
-            clicked => { root.add_custom_sensor_requested(); }
+        if root.connected : VerticalLayout {
+            alignment: center;
+            PrimaryButton {
+                text: @tr("新建派生传感器");
+                icon: @image-url("../assets/icons/add-line.svg");
+                clicked => { root.add_custom_sensor_requested(); }
+            }
         }
     }
 
@@ -81,7 +98,8 @@ export component SensorsPage inherits VerticalLayout {
 
             HorizontalLayout {
                 spacing: 8px;
-                RiIcon { icon_source: @image-url("../assets/icons/temp-hot-line.svg"); icon_color: Theme.accent; }
+                alignment: start;
+                VerticalLayout { alignment: center; RiIcon { icon_source: @image-url("../assets/icons/temp-hot-line.svg"); icon_color: Theme.accent; } }
                 Text {
                     text: @tr("自定义传感器");
                     color: Theme.text;
@@ -89,9 +107,12 @@ export component SensorsPage inherits VerticalLayout {
                     font-weight: 700;
                     vertical-alignment: center;
                 }
-                Badge {
-                    text: root.custom_sensors.length + "";
-                    tone: "accent";
+                VerticalLayout {
+                    alignment: center;
+                    Badge {
+                        text: root.custom_sensors.length + "";
+                        tone: "accent";
+                    }
                 }
             }
 
@@ -104,11 +125,13 @@ export component SensorsPage inherits VerticalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
                     spacing: 10px;
-                    alignment: center;
 
-                    Badge {
-                        text: cs.kind_label;
-                        tone: "info";
+                    VerticalLayout {
+                        alignment: center;
+                        Badge {
+                            text: cs.kind_label;
+                            tone: "info";
+                        }
                     }
 
                     VerticalLayout {
@@ -125,11 +148,15 @@ export component SensorsPage inherits VerticalLayout {
                         font-size: Theme.font_body;
                         font-weight: 600;
                         font-family: Theme.font_mono;
+                        vertical-alignment: center;
                     }
 
-                    IconButton {
-                        icon: @image-url("../assets/icons/delete-bin-line.svg");
-                        clicked => { root.delete_custom_sensor_requested(cs.name); }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: @image-url("../assets/icons/delete-bin-line.svg");
+                            clicked => { root.delete_custom_sensor_requested(cs.name); }
+                        }
                     }
                 }
             }
@@ -167,14 +194,16 @@ export component SensorsPage inherits VerticalLayout {
                         padding-left: 10px;
                         padding-right: 10px;
                         spacing: 10px;
-                        alignment: center;
 
-                        RiIcon {
-                            icon_source: s.kind == "temperature" ? @image-url("../assets/icons/temp-hot-line.svg")
-                                : (s.kind == "rpm" ? @image-url("../assets/icons/speed-up-line.svg")
-                                : @image-url("../assets/icons/dashboard-3-line.svg"));
-                            icon_size: 16px;
-                            icon_color: s.used ? Theme.accent : Theme.text_muted;
+                        VerticalLayout {
+                            alignment: center;
+                            RiIcon {
+                                icon_source: s.kind == "temperature" ? @image-url("../assets/icons/temp-hot-line.svg")
+                                    : (s.kind == "rpm" ? @image-url("../assets/icons/speed-up-line.svg")
+                                    : @image-url("../assets/icons/dashboard-3-line.svg"));
+                                icon_size: 16px;
+                                icon_color: s.used ? Theme.accent : Theme.text_muted;
+                            }
                         }
 
                         VerticalLayout {
@@ -196,19 +225,28 @@ export component SensorsPage inherits VerticalLayout {
                             }
                         }
 
-                        if s.used : Badge {
-                            text: @tr("曲线引用中");
-                            tone: "accent";
+                        if s.used : VerticalLayout {
+                            alignment: center;
+                            Badge {
+                                text: @tr("曲线引用中");
+                                tone: "accent";
+                            }
                         }
 
-                        if s.suspect : Badge {
-                            text: @tr("疑似无效");
-                            tone: "warning";
+                        if s.suspect : VerticalLayout {
+                            alignment: center;
+                            Badge {
+                                text: @tr("疑似无效");
+                                tone: "warning";
+                            }
                         }
 
-                        if s.hidden : Badge {
-                            text: @tr("已隐藏");
-                            tone: "neutral";
+                        if s.hidden : VerticalLayout {
+                            alignment: center;
+                            Badge {
+                                text: @tr("已隐藏");
+                                tone: "neutral";
+                            }
                         }
 
                         Text {
@@ -222,9 +260,12 @@ export component SensorsPage inherits VerticalLayout {
                             vertical-alignment: center;
                         }
 
-                        SecondaryButton {
-                            text: s.hidden ? @tr("取消隐藏") : @tr("隐藏");
-                            clicked => { root.toggle_sensor_hidden_requested(s.id, !s.hidden); }
+                        VerticalLayout {
+                            alignment: center;
+                            SecondaryButton {
+                                text: s.hidden ? @tr("取消隐藏") : @tr("隐藏");
+                                clicked => { root.toggle_sensor_hidden_requested(s.id, !s.hidden); }
+                            }
                         }
                     }
                 }

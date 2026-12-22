@@ -20,6 +20,7 @@ pub(crate) fn service_command(ctl: &CtlSettings, command: ServiceCommand) -> Any
             backend,
             config_dir,
             udev_group,
+            start,
             dry_run,
         } => run_install(
             resolve_mode(mode),
@@ -28,6 +29,7 @@ pub(crate) fn service_command(ctl: &CtlSettings, command: ServiceCommand) -> Any
             backend,
             config_dir,
             udev_group,
+            start,
             dry_run,
         ),
         ServiceCommand::Uninstall { mode, dry_run } => run_uninstall(resolve_mode(mode), dry_run),
@@ -113,6 +115,7 @@ fn run_status(ctl: &CtlSettings, mode: ServiceMode) -> AnyResult {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_install(
     mode: ServiceMode,
     executable: Option<PathBuf>,
@@ -120,17 +123,18 @@ fn run_install(
     backend: Option<String>,
     config_dir: Option<PathBuf>,
     udev_group: Option<String>,
+    start: bool,
     dry_run: bool,
 ) -> AnyResult {
     match mode {
-        ServiceMode::Task => install_task(executable, delay_seconds, dry_run),
-        ServiceMode::WinService => install_win_service(executable, backend, config_dir, dry_run),
+        ServiceMode::Task => install_task(executable, delay_seconds, start, dry_run),
+        ServiceMode::WinService => install_win_service(executable, backend, config_dir, start, dry_run),
         ServiceMode::Systemd => install_systemd(executable, backend, config_dir, udev_group, dry_run),
         ServiceMode::Auto => unreachable!(),
     }
 }
 
-fn install_task(executable: Option<PathBuf>, delay_seconds: u64, dry_run: bool) -> AnyResult {
+fn install_task(executable: Option<PathBuf>, delay_seconds: u64, start: bool, dry_run: bool) -> AnyResult {
     if !dry_run && !task::is_supported() {
         return Err("计划任务仅在 Windows 上支持；加 --dry-run 可预览命令".into());
     }
@@ -143,6 +147,9 @@ fn install_task(executable: Option<PathBuf>, delay_seconds: u64, dry_run: bool) 
             def.command_line(),
             def.create_args().join(" ")
         );
+        if start {
+            println!("  运行  schtasks {}", def.run_args().join(" "));
+        }
         return Ok(());
     }
     let out = task::install(&def).map_err(|e| format!("装计划任务失败：{e}\n常见原因：需要管理员权限。"))?;
@@ -150,6 +157,13 @@ fn install_task(executable: Option<PathBuf>, delay_seconds: u64, dry_run: bool) 
         println!("{out}");
     }
     println!("已装：{}", def.describe());
+    if start {
+        let start_out = task::start(&def).map_err(|e| format!("启动计划任务失败：{e}"))?;
+        if !start_out.is_empty() {
+            println!("{start_out}");
+        }
+        println!("已触发启动计划任务 {}。", def.name);
+    }
     Ok(())
 }
 
@@ -157,6 +171,7 @@ fn install_win_service(
     executable: Option<PathBuf>,
     backend: Option<String>,
     config_dir: Option<PathBuf>,
+    start: bool,
     dry_run: bool,
 ) -> AnyResult {
     if !dry_run && !win_service::is_supported() {
@@ -169,6 +184,9 @@ fn install_win_service(
         println!("  命令行  {}", def.bin_path());
         println!("  注册    sc.exe {}", def.create_args().join(" "));
         println!("  恢复    sc.exe {}", def.failure_args().join(" "));
+        if start {
+            println!("  启动    sc.exe {}", def.start_args().join(" "));
+        }
         return Ok(());
     }
     let out = win_service::install(&def)
@@ -177,7 +195,15 @@ fn install_win_service(
         println!("{out}");
     }
     println!("已注册 Windows 服务：{}", def.describe());
-    println!("立即启动：limefan service start --mode win-service");
+    if start {
+        let start_out = win_service::start(&def).map_err(|e| format!("启动 Windows 服务失败：{e}"))?;
+        if !start_out.is_empty() {
+            println!("{start_out}");
+        }
+        println!("已请求启动 Windows 服务 {}。", def.name);
+    } else {
+        println!("立即启动：limefan service start --mode win-service");
+    }
     Ok(())
 }
 
@@ -261,6 +287,18 @@ fn run_uninstall(mode: ServiceMode, dry_run: bool) -> AnyResult {
 
 fn run_start(mode: ServiceMode) -> AnyResult {
     match mode {
+        ServiceMode::Task => {
+            if !task::is_supported() {
+                return Err("计划任务模式仅在 Windows 上可用；Linux 请使用 `--mode systemd`".into());
+            }
+            let def = current_task(None)?;
+            let out = task::start(&def).map_err(|e| format!("启动计划任务失败：{e}"))?;
+            if !out.is_empty() {
+                println!("{out}");
+            }
+            println!("已请求启动计划任务 {}。", def.name);
+            Ok(())
+        }
         ServiceMode::WinService => {
             let def = WindowsServiceDefinition::for_service("limefan-service.exe", Vec::new());
             let out = win_service::start(&def).map_err(|e| format!("启动 Windows 服务失败：{e}"))?;
@@ -279,14 +317,24 @@ fn run_start(mode: ServiceMode) -> AnyResult {
             println!("已启动 systemd 服务 {}。", def.unit_name);
             Ok(())
         }
-        ServiceMode::Task | ServiceMode::Auto => {
-            Err("计划任务模式请直接运行 `limefan-service --daemon`，或使用 `--mode win-service` / `--mode systemd`".into())
-        }
+        ServiceMode::Auto => unreachable!(),
     }
 }
 
 fn run_stop(mode: ServiceMode) -> AnyResult {
     match mode {
+        ServiceMode::Task => {
+            if !task::is_supported() {
+                return Err("计划任务模式仅在 Windows 上可用；Linux 请使用 `--mode systemd`".into());
+            }
+            let def = current_task(None)?;
+            let out = task::stop(&def).map_err(|e| format!("停止计划任务失败：{e}"))?;
+            if !out.is_empty() {
+                println!("{out}");
+            }
+            println!("已请求停止计划任务 {}。", def.name);
+            Ok(())
+        }
         ServiceMode::WinService => {
             let def = WindowsServiceDefinition::for_service("limefan-service.exe", Vec::new());
             let out = win_service::stop(&def).map_err(|e| format!("停止 Windows 服务失败：{e}"))?;
@@ -305,10 +353,7 @@ fn run_stop(mode: ServiceMode) -> AnyResult {
             println!("已停止 systemd 服务 {}。", def.unit_name);
             Ok(())
         }
-        ServiceMode::Task | ServiceMode::Auto => {
-            Err("计划任务模式请使用 `limefan service stop --mode win-service` 或通过托盘/控制面停止引擎"
-                .into())
-        }
+        ServiceMode::Auto => unreachable!(),
     }
 }
 

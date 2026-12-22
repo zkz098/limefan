@@ -46,9 +46,12 @@ export component CustomSensorDialog inherits Rectangle {
                     font-weight: 700;
                     vertical-alignment: center;
                 }
-                IconButton {
-                    icon: @image-url("../assets/icons/close-line.svg");
-                    clicked => { root.open = false; }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: @image-url("../assets/icons/close-line.svg");
+                        clicked => { root.open = false; }
+                    }
                 }
             }
 

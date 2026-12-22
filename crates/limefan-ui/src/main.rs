@@ -15,6 +15,7 @@ use limefan_ctl::{LockError, UiLock};
 use limefan_ui::actions;
 use limefan_ui::bridge::{Bridge, UiCommand, Update};
 use limefan_ui::curve_path::{NormPoint, svg_path};
+use limefan_ui::service_mgr;
 use limefan_ui::ui::{MainWindow, Notice, SensorRow, Theme, TrayIcon};
 use limefan_ui::updater::{self, CheckOutcome};
 use limefan_ui::view_model;
@@ -89,6 +90,7 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_control_callbacks(&window, &bridge);
     wire_curve_callbacks(&window, &bridge);
     wire_settings_callbacks(&window, &bridge);
+    service_mgr::wire_service_callbacks(&window, &bridge);
     actions::wire_feature_callbacks(&window, &tray, &bridge, rules_cache, snapshot_cache);
     wire_tray_callbacks(&window, &tray, &bridge);
 
@@ -155,7 +157,13 @@ fn wire_control_callbacks(window: &MainWindow, bridge: &Bridge) {
     });
 
     let b = bridge.clone();
-    window.on_refresh(move || b.send(UiCommand::Refresh));
+    let w = window.as_weak();
+    window.on_refresh(move || {
+        b.send(UiCommand::Refresh);
+        if let Some(window) = w.upgrade() {
+            service_mgr::refresh_installed_state(&window);
+        }
+    });
 }
 
 fn wire_curve_callbacks(window: &MainWindow, bridge: &Bridge) {

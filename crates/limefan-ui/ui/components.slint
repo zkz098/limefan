@@ -51,10 +51,13 @@ export component IconButton inherits Rectangle {
         spacing: root.text != "" ? 5px : 0px;
         alignment: center;
 
-        if root.icon.width > 0 : RiIcon {
-            icon_source: root.icon;
-            icon_size: root.icon_size;
-            icon_color: !root.enabled ? Theme.text_faint : (ta.has-hover ? Theme.text : root.text_color);
+        if root.icon.width > 0 : VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: root.icon;
+                icon_size: root.icon_size;
+                icon_color: !root.enabled ? Theme.text_faint : (ta.has-hover ? Theme.text : root.text_color);
+            }
         }
 
         if root.text != "" : Text {
@@ -98,10 +101,13 @@ export component PrimaryButton inherits Rectangle {
         spacing: 6px;
         alignment: center;
 
-        if root.icon.width > 0 : RiIcon {
-            icon_source: root.icon;
-            icon_size: 15px;
-            icon_color: !root.enabled ? Theme.text_muted : Theme.text_on_accent;
+        if root.icon.width > 0 : VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: root.icon;
+                icon_size: 15px;
+                icon_color: !root.enabled ? Theme.text_muted : Theme.text_on_accent;
+            }
         }
 
         if root.text != "" : Text {
@@ -150,10 +156,13 @@ export component SecondaryButton inherits Rectangle {
         spacing: 6px;
         alignment: center;
 
-        if root.icon.width > 0 : RiIcon {
-            icon_source: root.icon;
-            icon_size: 14px;
-            icon_color: !root.enabled ? Theme.text_faint : (root.active ? Theme.accent : Theme.text_muted);
+        if root.icon.width > 0 : VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: root.icon;
+                icon_size: 14px;
+                icon_color: !root.enabled ? Theme.text_faint : (root.active ? Theme.accent : Theme.text_muted);
+            }
         }
 
         if root.text != "" : Text {
@@ -199,10 +208,13 @@ export component DangerButton inherits Rectangle {
         spacing: 6px;
         alignment: center;
 
-        if root.icon.width > 0 : RiIcon {
-            icon_source: root.icon;
-            icon_size: 14px;
-            icon_color: !root.enabled ? Theme.text_faint : Theme.danger;
+        if root.icon.width > 0 : VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: root.icon;
+                icon_size: 14px;
+                icon_color: !root.enabled ? Theme.text_faint : Theme.danger;
+            }
         }
 
         if root.text != "" : Text {
@@ -250,17 +262,23 @@ export component Badge inherits Rectangle {
         spacing: 5px;
         alignment: center;
 
-        if root.show_dot : Rectangle {
-            width: 6px;
-            height: 6px;
-            border-radius: 3px;
-            background: root.fg;
+        if root.show_dot : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: root.fg;
+            }
         }
 
-        if root.icon.width > 0 : RiIcon {
-            icon_source: root.icon;
-            icon_size: 11px;
-            icon_color: root.fg;
+        if root.icon.width > 0 : VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: root.icon;
+                icon_size: 11px;
+                icon_color: root.fg;
+            }
         }
 
         Text {
@@ -293,10 +311,13 @@ export component StatPill inherits Rectangle {
         spacing: 5px;
         alignment: center;
 
-        if root.icon.width > 0 : RiIcon {
-            icon_source: root.icon;
-            icon_size: 12px;
-            icon_color: root.icon_color;
+        if root.icon.width > 0 : VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: root.icon;
+                icon_size: 12px;
+                icon_color: root.icon_color;
+            }
         }
 
         Text {
@@ -335,12 +356,14 @@ export component NavItem inherits Rectangle {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 9px;
-        alignment: center;
 
-        RiIcon {
-            icon_source: root.icon_source;
-            icon_size: 16px;
-            icon_color: root.active ? Theme.accent : Theme.text_muted;
+        VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: root.icon_source;
+                icon_size: 16px;
+                icon_color: root.active ? Theme.accent : Theme.text_muted;
+            }
         }
 
         Text {
@@ -352,20 +375,23 @@ export component NavItem inherits Rectangle {
             vertical-alignment: center;
         }
 
-        if root.count_text != "" : Rectangle {
-            height: 18px;
-            min-width: cnt.preferred-width + 10px;
-            border-radius: 9px;
-            background: root.active ? Theme.accent : Theme.bg_sunken;
+        if root.count_text != "" : VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 18px;
+                min-width: cnt.preferred-width + 10px;
+                border-radius: 9px;
+                background: root.active ? Theme.accent : Theme.bg_sunken;
 
-            cnt := Text {
-                text: root.count_text;
-                color: root.active ? Theme.text_on_accent : Theme.text_muted;
-                font-size: 10px;
-                font-family: Theme.font_mono;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+                cnt := Text {
+                    text: root.count_text;
+                    color: root.active ? Theme.text_on_accent : Theme.text_muted;
+                    font-size: 10px;
+                    font-family: Theme.font_mono;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
         }
     }
@@ -428,20 +454,23 @@ export component CheckBox inherits Rectangle {
         padding-left: 6px;
         padding-right: 8px;
         spacing: 7px;
-        alignment: center;
+        alignment: start;
 
-        Rectangle {
-            width: 16px;
-            height: 16px;
-            border-radius: 4px;
-            background: root.checked ? Theme.accent : Theme.bg_sunken;
-            border-width: 1px;
-            border-color: root.checked ? Theme.accent : Theme.border_strong;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                background: root.checked ? Theme.accent : Theme.bg_sunken;
+                border-width: 1px;
+                border-color: root.checked ? Theme.accent : Theme.border_strong;
 
-            if root.checked : RiIcon {
-                icon_source: @image-url("assets/icons/check-line.svg");
-                icon_size: 12px;
-                icon_color: Theme.text_on_accent;
+                if root.checked : RiIcon {
+                    icon_source: @image-url("assets/icons/check-line.svg");
+                    icon_size: 12px;
+                    icon_color: Theme.text_on_accent;
+                }
             }
         }
 
@@ -476,10 +505,13 @@ export component MetricBox inherits VerticalLayout {
         spacing: 4px;
         alignment: start;
 
-        if root.icon.width > 0 : RiIcon {
-            icon_source: root.icon;
-            icon_size: 12px;
-            icon_color: Theme.text_faint;
+        if root.icon.width > 0 : VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: root.icon;
+                icon_size: 12px;
+                icon_color: Theme.text_faint;
+            }
         }
 
         Text {
@@ -543,14 +575,16 @@ export component Banner inherits Rectangle {
         padding-top: 8px;
         padding-bottom: 8px;
         spacing: 8px;
-        alignment: start;
 
-        RiIcon {
-            icon_source: root.tone == "danger" || root.tone == "warning"
-                ? @image-url("assets/icons/error-warning-line.svg")
-                : @image-url("assets/icons/information-line.svg");
-            icon_size: 15px;
-            icon_color: root.fg;
+        VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: root.tone == "danger" || root.tone == "warning"
+                    ? @image-url("assets/icons/error-warning-line.svg")
+                    : @image-url("assets/icons/information-line.svg");
+                icon_size: 15px;
+                icon_color: root.fg;
+            }
         }
 
         Text {
@@ -570,7 +604,13 @@ export component EmptyState inherits Card {
     in property <string> title;
     in property <string> detail;
     in property <string> action_text: "";
+    in property <image> action_icon: @image-url("assets/icons/play-line.svg");
+    in property <bool> action_enabled: true;
+    in property <string> secondary_action_text: "";
+    in property <image> secondary_action_icon;
+    in property <bool> secondary_action_enabled: true;
     callback action();
+    callback secondary_action();
 
     VerticalLayout {
         padding: 32px;
@@ -609,13 +649,21 @@ export component EmptyState inherits Card {
             horizontal-alignment: center;
         }
 
-        if root.action_text != "" : HorizontalLayout {
+        if root.action_text != "" || root.secondary_action_text != "" : HorizontalLayout {
             alignment: center;
+            spacing: 10px;
             padding-top: 6px;
-            PrimaryButton {
+            if root.action_text != "" : PrimaryButton {
                 text: root.action_text;
-                icon: @image-url("assets/icons/play-line.svg");
+                icon: root.action_icon;
+                enabled: root.action_enabled;
                 clicked => { root.action(); }
+            }
+            if root.secondary_action_text != "" : SecondaryButton {
+                text: root.secondary_action_text;
+                icon: root.secondary_action_icon;
+                enabled: root.secondary_action_enabled;
+                clicked => { root.secondary_action(); }
             }
         }
     }
@@ -636,12 +684,14 @@ export component SearchField inherits Rectangle {
         padding-left: 10px;
         padding-right: 10px;
         spacing: 8px;
-        alignment: center;
 
-        RiIcon {
-            icon_source: @image-url("assets/icons/search-line.svg");
-            icon_size: 14px;
-            icon_color: Theme.text_muted;
+        VerticalLayout {
+            alignment: center;
+            RiIcon {
+                icon_source: @image-url("assets/icons/search-line.svg");
+                icon_size: 14px;
+                icon_color: Theme.text_muted;
+            }
         }
 
         Rectangle {
@@ -669,10 +719,13 @@ export component SearchField inherits Rectangle {
             }
         }
 
-        if root.text != "" : IconButton {
-            icon: @image-url("assets/icons/close-line.svg");
-            icon_size: 13px;
-            clicked => { root.text = ""; }
+        if root.text != "" : VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: @image-url("assets/icons/close-line.svg");
+                icon_size: 13px;
+                clicked => { root.text = ""; }
+            }
         }
     }
 }
@@ -688,7 +741,6 @@ export component ParamSlider inherits HorizontalLayout {
 
     spacing: 12px;
     height: 28px;
-    alignment: center;
 
     Text {
         text: root.label;
@@ -698,12 +750,15 @@ export component ParamSlider inherits HorizontalLayout {
         vertical-alignment: center;
     }
 
-    Slider {
+    VerticalLayout {
         horizontal-stretch: 1;
-        minimum: root.minimum;
-        maximum: root.maximum;
-        value <=> root.value;
-        changed(v) => { root.changed(v); }
+        alignment: center;
+        Slider {
+            minimum: root.minimum;
+            maximum: root.maximum;
+            value <=> root.value;
+            changed(v) => { root.changed(v); }
+        }
     }
 
     Text {

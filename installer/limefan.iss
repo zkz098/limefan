@@ -67,8 +67,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 Root: HKLM; Subkey: "SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; ValueType: expandsz; ValueName: "Path"; ValueData: "{olddata};{app}"; Tasks: addtopath; Check: NeedsAddPath(ExpandConstant('{app}'))
 
 [Run]
-; Register the elevated scheduled task via limefan CLI
-Filename: "{app}\limefan.exe"; Parameters: "service install"; Tasks: autostart; Flags: runhidden waituntilterminated
+; Register and immediately start the elevated scheduled task via limefan CLI
+Filename: "{app}\limefan.exe"; Parameters: "service install --start"; Tasks: autostart; Flags: runhidden waituntilterminated
 ; Start the non-elevated UI as the original logged-in user
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 

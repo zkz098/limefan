@@ -158,7 +158,6 @@ export component CurvesPage inherits HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 6px;
                             spacing: 6px;
-                            alignment: center;
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
@@ -179,11 +178,14 @@ export component CurvesPage inherits HorizontalLayout {
                                 }
                             }
 
-                            IconButton {
-                                icon: @image-url("../assets/icons/delete-bin-line.svg");
-                                text_color: Theme.danger;
-                                hover_color: Theme.danger_soft;
-                                clicked => { root.curve_deleted(c.name); }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: @image-url("../assets/icons/delete-bin-line.svg");
+                                    text_color: Theme.danger;
+                                    hover_color: Theme.danger_soft;
+                                    clicked => { root.curve_deleted(c.name); }
+                                }
                             }
                         }
                     }
@@ -218,7 +220,6 @@ export component CurvesPage inherits HorizontalLayout {
                     padding-left: 14px;
                     padding-right: 14px;
                     spacing: 10px;
-                    alignment: center;
 
                     Text {
                         text: root.selected_name;
@@ -228,14 +229,20 @@ export component CurvesPage inherits HorizontalLayout {
                         vertical-alignment: center;
                     }
 
-                    Badge {
-                        text: root.edit_mode != "" ? root.edit_mode : root.edit_kind;
-                        tone: "accent";
+                    VerticalLayout {
+                        alignment: center;
+                        Badge {
+                            text: root.edit_mode != "" ? root.edit_mode : root.edit_kind;
+                            tone: "accent";
+                        }
                     }
 
-                    if root.curve_dirty && root.edit_kind == "graph" : Badge {
-                        text: @tr("未保存");
-                        tone: "warning";
+                    if root.curve_dirty && root.edit_kind == "graph" : VerticalLayout {
+                        alignment: center;
+                        Badge {
+                            text: @tr("未保存");
+                            tone: "warning";
+                        }
                     }
 
                     Rectangle { horizontal-stretch: 1; }
@@ -248,11 +255,14 @@ export component CurvesPage inherits HorizontalLayout {
                         vertical-alignment: center;
                     }
 
-                    if root.edit_kind == "graph" : PrimaryButton {
-                        text: @tr("保存曲线");
-                        icon: @image-url("../assets/icons/save-line.svg");
-                        enabled: root.curve_dirty;
-                        clicked => { root.graph_saved(); }
+                    if root.edit_kind == "graph" : VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            text: @tr("保存曲线");
+                            icon: @image-url("../assets/icons/save-line.svg");
+                            enabled: root.curve_dirty;
+                            clicked => { root.graph_saved(); }
+                        }
                     }
                 }
             }
@@ -340,8 +350,7 @@ export component CurvesPage inherits HorizontalLayout {
                         spacing: 10px;
                         HorizontalLayout {
                             spacing: 10px;
-                            alignment: center;
-                            Text { text: @tr("跟随目标控制点 ID"); color: Theme.text_muted; font-size: Theme.font_small; width: 120px; }
+                            Text { text: @tr("跟随目标控制点 ID"); color: Theme.text_muted; font-size: Theme.font_small; width: 120px; vertical-alignment: center; }
                             Rectangle {
                                 horizontal-stretch: 1;
                                 height: 30px;
@@ -360,17 +369,23 @@ export component CurvesPage inherits HorizontalLayout {
                         ParamSlider { label: @tr("转速偏移量"); value <=> root.edit_sync_offset; minimum: -50; maximum: 50; unit: "%"; }
                         HorizontalLayout {
                             alignment: space-between;
-                            CheckBox {
-                                text: @tr("按比例同步");
-                                checked: root.edit_sync_proportional;
-                                toggled => { root.edit_sync_proportional = !root.edit_sync_proportional; }
+                            VerticalLayout {
+                                alignment: center;
+                                CheckBox {
+                                    text: @tr("按比例同步");
+                                    checked: root.edit_sync_proportional;
+                                    toggled => { root.edit_sync_proportional = !root.edit_sync_proportional; }
+                                }
                             }
-                            PrimaryButton {
-                                text: @tr("应用并保存");
-                                icon: @image-url("../assets/icons/save-line.svg");
-                                clicked => {
-                                    root.sync_saved(root.selected_name, root.edit_sync_control,
-                                        root.edit_sync_offset, root.edit_sync_proportional);
+                            VerticalLayout {
+                                alignment: center;
+                                PrimaryButton {
+                                    text: @tr("应用并保存");
+                                    icon: @image-url("../assets/icons/save-line.svg");
+                                    clicked => {
+                                        root.sync_saved(root.selected_name, root.edit_sync_control,
+                                            root.edit_sync_offset, root.edit_sync_proportional);
+                                    }
                                 }
                             }
                         }
@@ -436,8 +451,7 @@ export component CurvesPage inherits HorizontalLayout {
                         }
                         HorizontalLayout {
                             spacing: 10px;
-                            alignment: center;
-                            Text { text: @tr("参与曲线（逗号分隔）"); color: Theme.text_muted; font-size: Theme.font_small; width: 130px; }
+                            Text { text: @tr("参与曲线（逗号分隔）"); color: Theme.text_muted; font-size: Theme.font_small; width: 130px; vertical-alignment: center; }
                             Rectangle {
                                 horizontal-stretch: 1;
                                 height: 30px;

@@ -217,6 +217,9 @@ pub(crate) enum ServiceCommand {
         /// Linux systemd 模式下额外写入 `99-limefan-hwmon.rules` 授予指定用户组 PWM 写权限。
         #[arg(long, value_name = "GROUP")]
         udev_group: Option<String>,
+        /// 安装完成后立即启动服务。
+        #[arg(long)]
+        start: bool,
         /// 只打印将要做什么，不改系统。
         #[arg(long)]
         dry_run: bool,

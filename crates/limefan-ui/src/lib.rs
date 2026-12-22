@@ -25,6 +25,7 @@ pub mod curve_edit;
 pub mod curve_path;
 pub mod notify;
 pub mod onboarding;
+pub mod service_mgr;
 pub mod updater;
 pub mod view_model;
 

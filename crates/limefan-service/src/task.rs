@@ -129,6 +129,18 @@ impl TaskDefinition {
         ]
     }
 
+    /// `schtasks /Run` 的参数（立即运行已注册的计划任务）。
+    #[must_use]
+    pub fn run_args(&self) -> Vec<String> {
+        vec!["/Run".to_string(), "/TN".to_string(), self.name.clone()]
+    }
+
+    /// `schtasks /End` 的参数（停止正在运行的计划任务）。
+    #[must_use]
+    pub fn end_args(&self) -> Vec<String> {
+        vec!["/End".to_string(), "/TN".to_string(), self.name.clone()]
+    }
+
     /// 给人看的一行（`status` 与日志）。
     #[must_use]
     pub fn describe(&self) -> String {
@@ -149,6 +161,16 @@ pub fn format_delay(delay: Duration) -> String {
 /// 返回 `schtasks` 的输出，便于出错时展示给用户。
 pub fn install(task: &TaskDefinition) -> Result<String, String> {
     run("schtasks", &task.create_args())
+}
+
+/// 立即运行这个已安装的任务。
+pub fn start(task: &TaskDefinition) -> Result<String, String> {
+    run("schtasks", &task.run_args())
+}
+
+/// 停止这个任务。
+pub fn stop(task: &TaskDefinition) -> Result<String, String> {
+    run("schtasks", &task.end_args())
 }
 
 /// 卸载这个任务。
@@ -275,6 +297,8 @@ mod tests {
         let query = task.query_args();
         assert_eq!(query[0], "/Query");
         assert_eq!(query[2], "LimeFan");
+        assert_eq!(task.run_args(), vec!["/Run", "/TN", "LimeFan"]);
+        assert_eq!(task.end_args(), vec!["/End", "/TN", "LimeFan"]);
         // 删除与建用的是同一个名字 —— 名字不一致会删不掉、留下一个孤儿任务
         assert_eq!(task.create_args()[2], task.delete_args()[2]);
     }

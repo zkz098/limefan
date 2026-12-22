@@ -8,6 +8,8 @@ import { RiIcon, PrimaryButton, SecondaryButton, DangerButton, IconButton, Check
 
 export component SettingsPage inherits ScrollView {
     in property <bool> connected: false;
+    in property <bool> service_installed: false;
+    in property <bool> service_busy: false;
     in property <string> backend: "";
     in property <string> version: "";
     in property <int> ticks: 0;
@@ -36,6 +38,9 @@ export component SettingsPage inherits ScrollView {
     callback rule_deleted(string);
     callback restore_all();
     callback connect_requested();
+    callback install_service_requested();
+    callback start_service_requested();
+    callback uninstall_service_requested();
     callback shutdown_requested();
     callback check_update_requested();
     callback install_update_requested();
@@ -52,8 +57,9 @@ export component SettingsPage inherits ScrollView {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    RiIcon { icon_source: @image-url("../assets/icons/palette-line.svg"); icon_color: Theme.accent; }
-                    Text { text: @tr("外观与主题"); color: Theme.text; font-size: 14px; font-weight: 700; }
+                    alignment: start;
+                    VerticalLayout { alignment: center; RiIcon { icon_source: @image-url("../assets/icons/palette-line.svg"); icon_color: Theme.accent; } }
+                    Text { text: @tr("外观与主题"); color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
                 }
 
                 HorizontalLayout {
@@ -126,14 +132,18 @@ export component SettingsPage inherits ScrollView {
                     alignment: space-between;
                     HorizontalLayout {
                         spacing: 8px;
-                        RiIcon { icon_source: @image-url("../assets/icons/save-line.svg"); icon_color: Theme.info; }
-                        Text { text: @tr("配置档管理"); color: Theme.text; font-size: 14px; font-weight: 700; }
+                        alignment: start;
+                        VerticalLayout { alignment: center; RiIcon { icon_source: @image-url("../assets/icons/save-line.svg"); icon_color: Theme.info; } }
+                        Text { text: @tr("配置档管理"); color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
                     }
 
-                    if root.connected && root.current_profile != "" : PrimaryButton {
-                        text: "保存当前到 " + root.current_profile;
-                        icon: @image-url("../assets/icons/save-line.svg");
-                        clicked => { root.profile_saved(root.current_profile); }
+                    if root.connected && root.current_profile != "" : VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            text: "保存当前到 " + root.current_profile;
+                            icon: @image-url("../assets/icons/save-line.svg");
+                            clicked => { root.profile_saved(root.current_profile); }
+                        }
                     }
                 }
 
@@ -154,7 +164,6 @@ export component SettingsPage inherits ScrollView {
                         padding-left: 12px;
                         padding-right: 10px;
                         spacing: 10px;
-                        alignment: center;
 
                         VerticalLayout {
                             horizontal-stretch: 1;
@@ -163,9 +172,10 @@ export component SettingsPage inherits ScrollView {
 
                             HorizontalLayout {
                                 spacing: 8px;
-                                Text { text: p.name; color: Theme.text; font-size: Theme.font_body; font-weight: 600; }
-                                if p.current : Badge { text: @tr("当前使用"); tone: "accent"; }
-                                if p.error != "" : Badge { text: @tr("读取异常"); tone: "danger"; }
+                                alignment: start;
+                                Text { text: p.name; color: Theme.text; font-size: Theme.font_body; font-weight: 600; vertical-alignment: center; }
+                                if p.current : VerticalLayout { alignment: center; Badge { text: @tr("当前使用"); tone: "accent"; } }
+                                if p.error != "" : VerticalLayout { alignment: center; Badge { text: @tr("读取异常"); tone: "danger"; } }
                             }
                             Text {
                                 text: p.error != "" ? p.error : p.summary;
@@ -174,9 +184,12 @@ export component SettingsPage inherits ScrollView {
                             }
                         }
 
-                        if !p.current && p.error == "" : SecondaryButton {
-                            text: @tr("载入");
-                            clicked => { root.profile_loaded(p.name); }
+                        if !p.current && p.error == "" : VerticalLayout {
+                            alignment: center;
+                            SecondaryButton {
+                                text: @tr("载入");
+                                clicked => { root.profile_loaded(p.name); }
+                            }
                         }
                     }
                 }
@@ -191,8 +204,17 @@ export component SettingsPage inherits ScrollView {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    RiIcon { icon_source: @image-url("../assets/icons/shield-check-line.svg"); icon_color: Theme.success; }
-                    Text { text: @tr("特权服务与控制权"); color: Theme.text; font-size: 14px; font-weight: 700; }
+                    alignment: start;
+                    VerticalLayout { alignment: center; RiIcon { icon_source: @image-url("../assets/icons/shield-check-line.svg"); icon_color: Theme.success; } }
+                    Text { text: @tr("特权服务与控制权"); color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        Badge {
+                            text: root.service_installed ? @tr("开机服务已安装") : @tr("开机服务未安装");
+                            tone: root.service_installed ? "success" : "neutral";
+                            show_dot: true;
+                        }
+                    }
                 }
 
                 Text {
@@ -200,7 +222,9 @@ export component SettingsPage inherits ScrollView {
                         ? ("当前后端：" + (root.backend != "" ? root.backend : "未知")
                             + " · 引擎版本：" + (root.version != "" ? root.version : "—")
                             + " · 已运行 Tick：" + root.ticks)
-                        : "当前未连接到后台 limefan-service 守护进程。";
+                        : (root.service_installed
+                            ? "开机自启服务已安装，但当前未连接到后台 limefan-service 守护进程。"
+                            : "当前未安装开机自启服务，也未连接到后台 limefan-service 守护进程。安装服务需管理员权限授权。");
                     color: Theme.text_muted;
                     font-size: Theme.font_small;
                     wrap: word-wrap;
@@ -210,9 +234,24 @@ export component SettingsPage inherits ScrollView {
                     spacing: 10px;
                     alignment: start;
 
-                    if !root.connected : PrimaryButton {
+                    if !root.service_installed : PrimaryButton {
+                        text: root.service_busy ? @tr("安装中...") : @tr("安装并启动服务");
+                        icon: @image-url("../assets/icons/shield-check-line.svg");
+                        enabled: !root.service_busy;
+                        clicked => { root.install_service_requested(); }
+                    }
+
+                    if !root.connected && root.service_installed : PrimaryButton {
+                        text: root.service_busy ? @tr("启动中...") : @tr("启动已装服务");
+                        icon: @image-url("../assets/icons/play-line.svg");
+                        enabled: !root.service_busy;
+                        clicked => { root.start_service_requested(); }
+                    }
+
+                    if !root.connected : SecondaryButton {
                         text: @tr("启动临时引擎");
                         icon: @image-url("../assets/icons/play-line.svg");
+                        enabled: !root.service_busy;
                         clicked => { root.connect_requested(); }
                     }
 
@@ -227,6 +266,13 @@ export component SettingsPage inherits ScrollView {
                         icon: @image-url("../assets/icons/pause-line.svg");
                         clicked => { root.shutdown_requested(); }
                     }
+
+                    if root.service_installed : DangerButton {
+                        text: root.service_busy ? @tr("处理中...") : @tr("卸载开机服务");
+                        icon: @image-url("../assets/icons/delete-bin-line.svg");
+                        enabled: !root.service_busy;
+                        clicked => { root.uninstall_service_requested(); }
+                    }
                 }
             }
         }
@@ -239,8 +285,9 @@ export component SettingsPage inherits ScrollView {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    RiIcon { icon_source: @image-url("../assets/icons/rocket-line.svg"); icon_color: Theme.accent; }
-                    Text { text: @tr("场景联动（自动切换配置档）"); color: Theme.text; font-size: 14px; font-weight: 700; }
+                    alignment: start;
+                    VerticalLayout { alignment: center; RiIcon { icon_source: @image-url("../assets/icons/rocket-line.svg"); icon_color: Theme.accent; } }
+                    Text { text: @tr("场景联动（自动切换配置档）"); color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
                 }
 
                 if root.auto_rules.length == 0 : Text {
@@ -258,12 +305,14 @@ export component SettingsPage inherits ScrollView {
                         padding-left: 10px;
                         padding-right: 10px;
                         spacing: 8px;
-                        alignment: center;
 
-                        CheckBox {
-                            text: "";
-                            checked: r.enabled;
-                            toggled => { root.rule_toggled(r.name, !r.enabled); }
+                        VerticalLayout {
+                            alignment: center;
+                            CheckBox {
+                                text: "";
+                                checked: r.enabled;
+                                toggled => { root.rule_toggled(r.name, !r.enabled); }
+                            }
                         }
 
                         VerticalLayout {
@@ -272,20 +321,27 @@ export component SettingsPage inherits ScrollView {
                             spacing: 1px;
                             HorizontalLayout {
                                 spacing: 6px;
-                                Text { text: r.name; color: Theme.text; font-size: Theme.font_body; font-weight: 600; }
-                                Text { text: "→ " + r.profile; color: Theme.accent; font-size: Theme.font_small; font-weight: 600; }
+                                alignment: start;
+                                Text { text: r.name; color: Theme.text; font-size: Theme.font_body; font-weight: 600; vertical-alignment: center; }
+                                Text { text: "→ " + r.profile; color: Theme.accent; font-size: Theme.font_small; font-weight: 600; vertical-alignment: center; }
                             }
                             Text { text: r.trigger_summary; color: Theme.text_muted; font-size: 11px; }
                         }
 
-                        if r.active : Badge {
-                            text: @tr("生效中");
-                            tone: "success";
+                        if r.active : VerticalLayout {
+                            alignment: center;
+                            Badge {
+                                text: @tr("生效中");
+                                tone: "success";
+                            }
                         }
 
-                        IconButton {
-                            icon: @image-url("../assets/icons/delete-bin-line.svg");
-                            clicked => { root.rule_deleted(r.name); }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                icon: @image-url("../assets/icons/delete-bin-line.svg");
+                                clicked => { root.rule_deleted(r.name); }
+                            }
                         }
                     }
                 }
@@ -358,11 +414,15 @@ export component SettingsPage inherits ScrollView {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    RiIcon { icon_source: @image-url("../assets/icons/rocket-line.svg"); icon_color: Theme.accent; }
-                    Text { text: @tr("软件更新"); color: Theme.text; font-size: 14px; font-weight: 700; }
-                    if root.update_available : Badge {
-                        text: "v" + root.update_latest_version;
-                        tone: "accent";
+                    alignment: start;
+                    VerticalLayout { alignment: center; RiIcon { icon_source: @image-url("../assets/icons/rocket-line.svg"); icon_color: Theme.accent; } }
+                    Text { text: @tr("软件更新"); color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                    if root.update_available : VerticalLayout {
+                        alignment: center;
+                        Badge {
+                            text: "v" + root.update_latest_version;
+                            tone: "accent";
+                        }
                     }
                 }
 

@@ -43,12 +43,14 @@ export component OnboardingWizard inherits Rectangle {
             // 顶部标题栏
             HorizontalLayout {
                 spacing: 10px;
-                alignment: center;
 
-                RiIcon {
-                    icon_source: @image-url("../assets/icons/rocket-line.svg");
-                    icon_size: 20px;
-                    icon_color: Theme.accent;
+                VerticalLayout {
+                    alignment: center;
+                    RiIcon {
+                        icon_source: @image-url("../assets/icons/rocket-line.svg");
+                        icon_size: 20px;
+                        icon_color: Theme.accent;
+                    }
                 }
                 VerticalLayout {
                     horizontal-stretch: 1;
@@ -67,9 +69,12 @@ export component OnboardingWizard inherits Rectangle {
                         font-size: Theme.font_small;
                     }
                 }
-                IconButton {
-                    icon: @image-url("../assets/icons/close-line.svg");
-                    clicked => { root.open = false; }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: @image-url("../assets/icons/close-line.svg");
+                        clicked => { root.open = false; }
+                    }
                 }
             }
 
@@ -147,29 +152,33 @@ export component OnboardingWizard inherits Rectangle {
 
                     HorizontalLayout {
                         spacing: 10px;
-                        alignment: center;
                         VerticalLayout {
                             horizontal-stretch: 1;
                             Text { text: @tr("自动隐藏疑似无效/伪传感器"); color: Theme.text; font-size: Theme.font_body; font-weight: 600; }
                             Text { text: @tr("将 DDR5 SPD 上限寄存器、浮空温度与 0 RPM 通道写入隐藏列表"); color: Theme.text_muted; font-size: Theme.font_small; }
                         }
-                        ToggleSwitch {
-                            checked: root.hide_suspect;
-                            toggled => { root.hide_suspect = !root.hide_suspect; }
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                checked: root.hide_suspect;
+                                toggled => { root.hide_suspect = !root.hide_suspect; }
+                            }
                         }
                     }
 
                     HorizontalLayout {
                         spacing: 10px;
-                        alignment: center;
                         VerticalLayout {
                             horizontal-stretch: 1;
                             Text { text: @tr("启用显卡风扇控制"); color: Theme.text; font-size: Theme.font_body; font-weight: 600; }
                             Text { text: @tr("默认关闭以保留显卡 VBIOS 自动启停；开启后由 limefan 接管"); color: Theme.text_muted; font-size: Theme.font_small; }
                         }
-                        ToggleSwitch {
-                            checked: root.include_gpu;
-                            toggled => { root.include_gpu = !root.include_gpu; }
+                        VerticalLayout {
+                            alignment: center;
+                            ToggleSwitch {
+                                checked: root.include_gpu;
+                                toggled => { root.include_gpu = !root.include_gpu; }
+                            }
                         }
                     }
 
